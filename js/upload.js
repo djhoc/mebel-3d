@@ -175,6 +175,7 @@ function buildStaticModelHtml(meta) {
   const pageTitle = `${meta.title} — ${brandName}`;
   const desc = meta.note || `Интерактивный 3D-просмотр проекта «${meta.title}»`;
 
+  const ver = Date.now();
   return `<!doctype html>
 <html lang="ru">
 <head>
@@ -185,7 +186,7 @@ function buildStaticModelHtml(meta) {
   <meta property="og:description" content="${escapeHtml(desc)}" />
   <meta property="og:image" content="${escapeHtml(thumbUrl)}" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css" />
+  <link rel="stylesheet" href="../../css/style.css?v=${ver}" />
   <script type="importmap">
     {
       "imports": {
@@ -216,6 +217,27 @@ function buildStaticModelHtml(meta) {
   </header>
   <div id="status-banner" class="status-banner hidden"></div>
   <div id="note-box" class="note-box hidden"></div>
+  <section id="clip-panel" class="clip-panel hidden">
+    <div class="clip-head">
+      <span>Разрез модели</span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button id="btn-clip-reset" class="clip-reset" type="button">Сбросить</button>
+        <button id="btn-clip-close" class="panel-close" type="button" title="Закрыть">×</button>
+      </div>
+    </div>
+    <div class="clip-axis">
+      <div class="clip-axis-head"><span>Ось X (слева — справа)</span><span id="clip-x-val">0 — 100%</span></div>
+      <div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-x-fill"></div><input id="clip-x-min" type="range" min="0" max="1000" value="0" /><input id="clip-x-max" type="range" min="0" max="1000" value="1000" /></div>
+    </div>
+    <div class="clip-axis">
+      <div class="clip-axis-head"><span>Ось Y (снизу — сверху)</span><span id="clip-y-val">0 — 100%</span></div>
+      <div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-y-fill"></div><input id="clip-y-min" type="range" min="0" max="1000" value="0" /><input id="clip-y-max" type="range" min="0" max="1000" value="1000" /></div>
+    </div>
+    <div class="clip-axis">
+      <div class="clip-axis-head"><span>Ось Z (сзади — спереди)</span><span id="clip-z-val">0 — 100%</span></div>
+      <div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-z-fill"></div><input id="clip-z-min" type="range" min="0" max="1000" value="0" /><input id="clip-z-max" type="range" min="0" max="1000" value="1000" /></div>
+    </div>
+  </section>
   <aside id="side-panel" class="side-panel hidden">
     <div class="panel-header">
       <div class="panel-tabs">
@@ -235,13 +257,14 @@ function buildStaticModelHtml(meta) {
     <div class="dock-sep"></div>
     <button class="dock-btn" id="btn-anim" style="display:none" title="Открыть / закрыть дверцы и ящики">Открыть</button>
     <button class="dock-btn" id="btn-edges" title="Показать / скрыть контуры деталей">Контуры</button>
+    <button class="dock-btn" id="btn-clip" title="Разрез модели по осям X, Y, Z">Разрез</button>
     <button class="dock-btn" id="btn-xray" title="Полупрозрачный режим">Прозрачно</button>
     <button class="dock-btn" id="btn-ruler" title="Измерить расстояние между 2 точками">Линейка</button>
     <div class="dock-sep"></div>
     <button class="dock-btn" id="btn-theme" title="Переключить фон">Фон</button>
     <button class="dock-btn" id="btn-shot" title="Сохранить скриншот">Фото</button>
   </nav>
-  <script type="module" src="../../js/viewer.js"></script>
+  <script type="module" src="../../js/viewer.js?v=${ver}"></script>
 </body>
 </html>`;
 }
@@ -314,7 +337,12 @@ async function publishB3DFile(file, { title, note, existingSlug }) {
   };
 
   setProgress(35, 'Загружаем 3D-сцену в облако…');
-  const sceneJson = JSON.stringify({ meta, materials: parsed.materials, nodes: parsed.nodes });
+  const sceneJson = JSON.stringify({
+    meta,
+    materials: parsed.materials,
+    furnMeshes: parsed.furnMeshes || {},
+    nodes: parsed.nodes,
+  });
   await putRepoFile(`models/${slug}/scene.json`, strToBase64(sceneJson), `${staffName}: scene ${slug}`);
 
   if (parsed.thumbnail) {

@@ -21,11 +21,12 @@ function showBanner(text, ms = 2600) {
 }
 
 // ===== THREE.JS SCENE SETUP =====
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.localClippingEnabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 wrap.appendChild(renderer.domElement);
@@ -96,8 +97,11 @@ function pointInPolygon(pt, poly) {
   return inside;
 }
 
-function buildExtrudeGeometry(loops, thickness) {
+function buildExtrudeGeometry(loops, thickness, clipPlanes) {
   if (!loops || loops.length === 0) return null;
+  const absThick = Math.abs(thickness);
+  if (absThick < 0.01) return null;
+  const isNeg = thickness < 0;
 
   // Сортируем петли по убыванию абсолютной площади
   const items = loops
@@ -110,7 +114,6 @@ function buildExtrudeGeometry(loops, thickness) {
 
   const shapesData = [];
   for (const item of items) {
-    // Проверяем, не лежит ли эта петля внутри уже найденной большей петли (отверстие/вырез)
     let parent = null;
     for (let i = shapesData.length - 1; i >= 0; i--) {
       if (pointInPolygon(item.pts[0], shapesData[i].pts)) {
@@ -139,10 +142,46 @@ function buildExtrudeGeometry(loops, thickness) {
   });
 
   const geo = new THREE.ExtrudeGeometry(shapes, {
-    depth: thickness,
+    depth: absThick,
     bevelEnabled: false,
     curveSegments: 12,
   });
+
+  // Если толщина отрицательная (например, рассеиватель подсветки -594 мм), сдвигаем по Z в [thickness, 0]
+  if (isNeg) {
+    geo.translate(0, 0, thickness);
+  }
+
+  // Применяем плоскости отсечения БАЗИСа (ClipPlanes: nx*x + ny*y + nz*z + d >= 0)
+  if (clipPlanes && clipPlanes.length > 0) {
+    const pos = geo.attributes.position;
+    const zLo = isNeg ? thickness : 0;
+    const zHi = isNeg ? 0 : thickness;
+    const midZ = (zLo + zHi) * 0.5;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      let zMin = zLo;
+      let zMax = zHi;
+      for (const [nx, ny, nz, d] of clipPlanes) {
+        if (nz > 1e-5) {
+          const bound = -(nx * x + ny * y + d) / nz;
+          if (bound > zMin) zMin = bound;
+        } else if (nz < -1e-5) {
+          const bound = -(nx * x + ny * y + d) / nz;
+          if (bound < zMax) zMax = bound;
+        }
+      }
+      if (zMin > zMax) {
+        const avg = (zMin + zMax) * 0.5;
+        zMin = avg;
+        zMax = avg;
+      }
+      pos.setZ(i, z < midZ ? zMin : zMax);
+    }
+    pos.needsUpdate = true;
+  }
 
   // Масштабируем UV в метры (1000 мм = 1 повтор текстуры)
   const uv = geo.attributes.uv;
@@ -155,27 +194,224 @@ function buildExtrudeGeometry(loops, thickness) {
   return geo;
 }
 
-function buildSweepGeometry(profilePts, pathPts) {
-  if (!profilePts || profilePts.length < 3 || !pathPts || pathPts.length < 2) return null;
-  // Упрощённая протяжка 2D-профиля вдоль 2D-траектории в плоскости XY (с высотой профиля)
-  const shape = new THREE.Shape();
-  profilePts.forEach(([x, y], i) => (i === 0 ? shape.moveTo(x, y) : shape.lineTo(x, y)));
-  shape.closePath();
+/**
+ * Строит монолитную 3D-панель с плавной радиусной фрезеровкой (галтелью) по краям
+ * (например, филёнка двери с R=7 или фигурная полка с выборкой снизу).
+ */
+function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
+  const step = edgeSteps[0];
+  const absThick = Math.abs(thickness);
+  const d = Math.min(Math.max(step.depth, 2), absThick - 1.5);
+  const inset = Math.min(Math.max(step.inset, 2), 45);
 
-  const curvePath = new THREE.CurvePath();
-  for (let i = 0; i < pathPts.length - 1; i++) {
-    const [x1, y1] = pathPts[i];
-    const [x2, y2] = pathPts[i + 1];
-    curvePath.add(new THREE.LineCurve3(new THREE.Vector3(x1, y1, 0), new THREE.Vector3(x2, y2, 0)));
+  // Берём внешний контур (наибольшая по площади петля)
+  const sorted = loops
+    .filter((l) => l.length >= 3)
+    .map((pts) => ({ pts, area: polygonSignedArea(pts) }))
+    .sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
+  if (!sorted.length) return buildExtrudeGeometry(loops, thickness);
+
+  // Приводим обход контура к CCW (положительная площадь), чтобы нормали смотрели наружу
+  const outer = sorted[0].area < 0 ? sorted[0].pts.slice().reverse() : sorted[0].pts.slice();
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of outer) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
   }
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    steps: Math.max(8, pathPts.length * 4),
-    bevelEnabled: false,
-    extrudePath: curvePath,
-  });
+  const shrinkRing = (delta, zVal) =>
+    outer.map(([x, y]) => [
+      step.sides.left && Math.abs(x - minX) < 1.5 ? x + delta : (step.sides.right && Math.abs(x - maxX) < 1.5 ? x - delta : x),
+      step.sides.bottom && Math.abs(y - minY) < 1.5 ? y + delta : (step.sides.top && Math.abs(y - maxY) < 1.5 ? y - delta : y),
+      zVal,
+    ]);
+
+  // Строим упорядоченные по Z сечения (кольца) от z=0 до z=absThick
+  const segs = 6;
+  const rings = [];
+  if (!step.front) {
+    // Радиусная выборка снизу (z = 0..d): внизу отступ = inset, на высоте d отступ = 0
+    for (let i = 0; i <= segs; i++) {
+      const t = (i / segs) * (Math.PI / 2); // 0 -> pi/2
+      const z = d * Math.sin(t);
+      const delta = inset * Math.cos(t); // плавная вогнутая/выпуклая дуга радиуса
+      rings.push(shrinkRing(delta, z));
+    }
+    rings.push(shrinkRing(0, absThick));
+  } else {
+    // Вогнутая радиусная выборка спереди (z = (absThick - d)..absThick), центр дуги на ребре (0, absThick)
+    rings.push(shrinkRing(0, 0));
+    for (let i = 0; i <= segs; i++) {
+      const t = (i / segs) * (Math.PI / 2);
+      const z = absThick - d * Math.cos(t);
+      const delta = inset * Math.sin(t);
+      rings.push(shrinkRing(delta, z));
+    }
+  }
+
+  const n = outer.length;
+  const positions = [];
+  const pushTri = (a, b, c) => {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+
+  // Боковые грани между кольцами
+  for (let r = 0; r < rings.length - 1; r++) {
+    const r0 = rings[r];
+    const r1 = rings[r + 1];
+    for (let j = 0; j < n; j++) {
+      const jNext = (j + 1) % n;
+      pushTri(r0[j], r0[jNext], r1[jNext]);
+      pushTri(r0[j], r1[jNext], r1[j]);
+    }
+  }
+
+  // Нижняя и верхняя крышки
+  const botRing = rings[0];
+  const topRing = rings[rings.length - 1];
+  const botTris = THREE.ShapeUtils.triangulateShape(botRing.map(([x, y]) => new THREE.Vector2(x, y)), []);
+  const topTris = THREE.ShapeUtils.triangulateShape(topRing.map(([x, y]) => new THREE.Vector2(x, y)), []);
+  for (const [i0, i1, i2] of botTris) pushTri(botRing[i0], botRing[i2], botRing[i1]);
+  for (const [i0, i1, i2] of topTris) pushTri(topRing[i0], topRing[i1], topRing[i2]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.computeVertexNormals();
   return geo;
+}
+
+function buildSweepGeometry(profilePts, pathPts) {
+  if (!profilePts || profilePts.length < 3 || !pathPts || pathPts.length < 2) return null;
+  // Приводим профиль к единому обходу для корректного Stencil-среза
+  const prof = polygonSignedArea(profilePts) < 0 ? profilePts.slice().reverse() : profilePts;
+
+  // Убираем совпадающие подряд точки траектории
+  const pts = [pathPts[0]];
+  for (let i = 1; i < pathPts.length; i++) {
+    const prev = pts[pts.length - 1];
+    if (Math.hypot(pathPts[i][0] - prev[0], pathPts[i][1] - prev[1]) > 0.1) {
+      pts.push(pathPts[i]);
+    }
+  }
+  if (pts.length < 2) return null;
+
+  // На каждом узле траектории вычисляем вектор-митер в плоскости XY:
+  // ось X профиля идёт по левой нормали (-ty, tx), ось Y профиля идёт вверх по +Z
+  const segDirs = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const dx = pts[i + 1][0] - pts[i][0];
+    const dy = pts[i + 1][1] - pts[i][1];
+    const len = Math.hypot(dx, dy) || 1;
+    segDirs.push([dx / len, dy / len]);
+  }
+
+  const miterDirs = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (i === 0) {
+      const [tx, ty] = segDirs[0];
+      miterDirs.push([-ty, tx]);
+    } else if (i === pts.length - 1) {
+      const [tx, ty] = segDirs[segDirs.length - 1];
+      miterDirs.push([-ty, tx]);
+    } else {
+      const [t1x, t1y] = segDirs[i - 1];
+      const [t2x, t2y] = segDirs[i];
+      const n1x = -t1y, n1y = t1x;
+      const n2x = -t2y, n2y = t2x;
+      let mx = n1x + n2x;
+      let my = n1y + n2y;
+      const mLen = Math.hypot(mx, my);
+      if (mLen < 1e-4) {
+        miterDirs.push([n1x, n1y]);
+      } else {
+        mx /= mLen;
+        my /= mLen;
+        const dot = mx * n1x + my * n1y;
+        const scale = Math.min(3.0, Math.abs(dot) > 0.15 ? 1 / dot : 1);
+        miterDirs.push([mx * scale, my * scale]);
+      }
+    }
+  }
+
+  // Вычисляем кольца 3D-вершин на каждом узле траектории
+  const nProf = prof.length;
+  const rings = pts.map(([px, py], idx) => {
+    const [mx, my] = miterDirs[idx];
+    return prof.map(([u, v]) => [px + mx * u, py + my * u, v]);
+  });
+
+  const positions = [];
+  const pushTri = (a, b, c) => {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+
+  // Боковые грани вдоль сегментов траектории
+  for (let s = 0; s < rings.length - 1; s++) {
+    const r0 = rings[s];
+    const r1 = rings[s + 1];
+    for (let j = 0; j < nProf; j++) {
+      const jNext = (j + 1) % nProf;
+      pushTri(r0[j], r1[j], r1[jNext]);
+      pushTri(r0[j], r1[jNext], r0[jNext]);
+    }
+  }
+
+  // Торцевые крышки в начале и конце траектории
+  const profVecs = prof.map(([u, v]) => new THREE.Vector2(u, v));
+  const capTris = THREE.ShapeUtils.triangulateShape(profVecs, []);
+  const firstRing = rings[0];
+  const lastRing = rings[rings.length - 1];
+  for (const [i0, i1, i2] of capTris) {
+    pushTri(firstRing[i0], firstRing[i2], firstRing[i1]);
+    pushTri(lastRing[i0], lastRing[i1], lastRing[i2]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const cutGrooveMaterial = new THREE.MeshBasicMaterial({
+  color: 0x3b3630,
+  transparent: true,
+  opacity: 0.42,
+  side: THREE.DoubleSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -2,
+});
+
+function buildCutsMesh(cuts, thickness) {
+  if (!cuts || cuts.length === 0) return null;
+  const positions = [];
+  for (const cut of cuts) {
+    const z = cut.front ? thickness + 0.25 : -0.25;
+    const hw = Math.max(1.0, (cut.width || 3) * 0.5);
+    for (const [x1, y1, x2, y2] of cut.lines) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.5) continue;
+      const nx = (-dy / len) * hw;
+      const ny = (dx / len) * hw;
+      const ax = x1 + nx, ay = y1 + ny;
+      const bx = x1 - nx, by = y1 - ny;
+      const cx = x2 - nx, cy = y2 - ny;
+      const dxp = x2 + nx, dyp = y2 + ny;
+      positions.push(
+        ax, ay, z, bx, by, z, cx, cy, z,
+        ax, ay, z, cx, cy, z, dxp, dyp, z
+      );
+    }
+  }
+  if (!positions.length) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  return new THREE.Mesh(geo, cutGrooveMaterial);
 }
 
 function buildTriMeshGeometry(group) {
@@ -245,6 +481,7 @@ function createMaterialLibrary(sceneMaterials, config) {
       roughness: preset?.roughness ?? 0.58,
       metalness: preset?.metalness ?? 0.05,
       side: THREE.DoubleSide,
+      clipShadows: true,
     };
 
     if (preset?.opacity !== undefined && preset.opacity < 1) {
@@ -307,7 +544,20 @@ const edgeMaterial = new THREE.LineBasicMaterial({
   opacity: 0.22,
 });
 
-function buildSceneTree(nodes, matMap) {
+function buildSceneTree(nodes, matMap, furnMeshes) {
+  // Кеш геометрий фурнитуры по FastID
+  const furnGeoCache = new Map();
+  function getFurnPartGeos(fastId) {
+    if (!furnGeoCache.has(fastId)) {
+      const groups = (furnMeshes && furnMeshes[fastId]) || [];
+      furnGeoCache.set(
+        fastId,
+        groups.map((g) => ({ geo: buildTriMeshGeometry(g), material: g.material }))
+      );
+    }
+    return furnGeoCache.get(fastId);
+  }
+
   function createNodeObj(node) {
     const group = new THREE.Group();
     group.name = node.name || '';
@@ -352,9 +602,12 @@ function buildSceneTree(nodes, matMap) {
     // Построение геометрии
     if (node.geom) {
       if (node.geom.kind === 'extrude') {
-        const geo = buildExtrudeGeometry(node.geom.loops, node.geom.thickness);
+        const mat = matMap.get(node.geom.material) || matMap.values().next().value;
+        const geo = node.geom.edgeSteps && node.geom.edgeSteps.length > 0
+          ? buildFilletedPanelGeometry(node.geom.loops, node.geom.thickness, node.geom.edgeSteps)
+          : buildExtrudeGeometry(node.geom.loops, node.geom.thickness, node.geom.clipPlanes);
+
         if (geo) {
-          const mat = matMap.get(node.geom.material) || matMap.values().next().value;
           const mesh = new THREE.Mesh(geo, mat);
           mesh.castShadow = true;
           mesh.receiveShadow = true;
@@ -363,10 +616,27 @@ function buildSceneTree(nodes, matMap) {
           allMeshes.push(mesh);
           if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
 
-          const edgesGeo = new THREE.EdgesGeometry(geo, 28);
+          const edgesGeo = new THREE.EdgesGeometry(geo, 34);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
           edgeLines.push(line);
+
+          if (node.geom.cuts && node.geom.cuts.length > 0) {
+            const cutMesh = buildCutsMesh(node.geom.cuts, node.geom.thickness);
+            if (cutMesh) mesh.add(cutMesh);
+          }
+        }
+      } else if (node.geom.kind === 'furnRef') {
+        const parts = getFurnPartGeos(node.geom.fastId);
+        for (const p of parts) {
+          const mat = matMap.get(p.material) || matMap.values().next().value;
+          const mesh = new THREE.Mesh(p.geo, mat);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.userData.animRecord = animRecord;
+          contentParent.add(mesh);
+          allMeshes.push(mesh);
+          if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
         }
       } else if (node.geom.kind === 'sweep') {
         const geo = buildSweepGeometry(node.geom.profile, node.geom.path);
@@ -378,6 +648,11 @@ function buildSceneTree(nodes, matMap) {
           contentParent.add(mesh);
           allMeshes.push(mesh);
           if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
+
+          const edgesGeo = new THREE.EdgesGeometry(geo, 28);
+          const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
+          mesh.add(line);
+          edgeLines.push(line);
         }
       } else if (node.geom.kind === 'trimesh') {
         for (const g of node.geom.groups) {
@@ -476,6 +751,347 @@ function setCameraView(mode) {
   controls.update();
 }
 
+// ===== РАЗРЕЗ МОДЕЛИ ПО ОСЯМ X / Y / Z + СПЛОШНАЯ ЗАЛИВКА СРЕЗОВ (STENCIL CAPS) =====
+const clipPlanes = {
+  xMin: new THREE.Plane(new THREE.Vector3(1, 0, 0), Infinity),
+  xMax: new THREE.Plane(new THREE.Vector3(-1, 0, 0), Infinity),
+  yMin: new THREE.Plane(new THREE.Vector3(0, 1, 0), Infinity),
+  yMax: new THREE.Plane(new THREE.Vector3(0, -1, 0), Infinity),
+  zMin: new THREE.Plane(new THREE.Vector3(0, 0, 1), Infinity),
+  zMax: new THREE.Plane(new THREE.Vector3(0, 0, -1), Infinity),
+};
+const clipKeys = ['xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax'];
+const stencilCapState = {}; // key -> { built, backMat, frontMat, stencilMeshes, capMesh }
+
+function ensureStencilCapForPlane(key, index) {
+  if (stencilCapState[key]) return stencilCapState[key];
+
+  const plane = clipPlanes[key];
+  const otherPlanes = clipKeys.filter((k) => k !== key).map((k) => clipPlanes[k]);
+  const allSix = clipKeys.map((k) => clipPlanes[k]);
+
+  const backMat = new THREE.MeshBasicMaterial({
+    depthWrite: false,
+    depthTest: false,
+    colorWrite: false,
+    side: THREE.BackSide,
+    stencilWrite: true,
+    stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: THREE.IncrementWrapStencilOp,
+    stencilZFail: THREE.IncrementWrapStencilOp,
+    stencilZPass: THREE.IncrementWrapStencilOp,
+    clippingPlanes: allSix,
+  });
+
+  const frontMat = new THREE.MeshBasicMaterial({
+    depthWrite: false,
+    depthTest: false,
+    colorWrite: false,
+    side: THREE.FrontSide,
+    stencilWrite: true,
+    stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: THREE.DecrementWrapStencilOp,
+    stencilZFail: THREE.DecrementWrapStencilOp,
+    stencilZPass: THREE.DecrementWrapStencilOp,
+    clippingPlanes: allSix,
+  });
+
+  const baseOrder = 10 + index * 3;
+  const stencilMeshes = [];
+
+  for (const srcMesh of allMeshes) {
+    if (!srcMesh.parent || !srcMesh.geometry) continue;
+    const mBack = new THREE.Mesh(srcMesh.geometry, backMat);
+    mBack.renderOrder = baseOrder;
+    mBack.visible = false;
+    mBack.userData.isStencilHelper = true;
+    mBack.userData.sourceMesh = srcMesh;
+    srcMesh.parent.add(mBack);
+
+    const mFront = new THREE.Mesh(srcMesh.geometry, frontMat);
+    mFront.renderOrder = baseOrder;
+    mFront.visible = false;
+    mFront.userData.isStencilHelper = true;
+    mFront.userData.sourceMesh = srcMesh;
+    srcMesh.parent.add(mFront);
+
+    stencilMeshes.push(mBack, mFront);
+  }
+
+  // Заглушка среза: плотный контрастный цвет среза плиты (как на чертеже)
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0xc9b99f,
+    roughness: 0.72,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    clippingPlanes: otherPlanes,
+    stencilWrite: true,
+    stencilRef: 0,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.ZeroStencilOp,
+    stencilZFail: THREE.ZeroStencilOp,
+    stencilZPass: THREE.ZeroStencilOp,
+  });
+
+  const capSize = Math.max(modelSize.length() * 3, 12000);
+  const capMesh = new THREE.Mesh(new THREE.PlaneGeometry(capSize, capSize), capMat);
+  capMesh.renderOrder = baseOrder + 1;
+  capMesh.visible = false;
+  capMesh.frustumCulled = false;
+  scene.add(capMesh);
+
+  // Чёткий контур каждой срезанной панели поверх заливки (чтобы стыки деталей не сливались)
+  const outlineMat = new THREE.LineBasicMaterial({
+    color: 0x111827,
+    clippingPlanes: otherPlanes,
+    depthTest: true,
+  });
+  const outlineGeo = new THREE.BufferGeometry();
+  const outlineMesh = new THREE.LineSegments(outlineGeo, outlineMat);
+  outlineMesh.renderOrder = baseOrder + 2;
+  outlineMesh.visible = false;
+  outlineMesh.frustumCulled = false;
+  scene.add(outlineMesh);
+
+  const state = { backMat, frontMat, stencilMeshes, capMesh, outlineMesh, plane };
+  stencilCapState[key] = state;
+  return state;
+}
+
+// Вспомогательные векторы для быстрого расчёта контура среза (без лишних аллокаций)
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _p1 = new THREE.Vector3();
+const _p2 = new THREE.Vector3();
+const _boxW = new THREE.Box3();
+const _meshCorners = Array.from({ length: 8 }, () => new THREE.Vector3());
+
+function updateSectionOutline(st) {
+  const plane = st.plane;
+  const n = plane.normal;
+  const eps = 1e-3;
+  const lift = 0.45; // чуть выше Stencil-заглушки (+0.08 мм), чтобы контур был кристально чётким
+  const segCoords = [];
+
+  for (const srcMesh of allMeshes) {
+    if (!srcMesh.geometry) continue;
+    let vis = true;
+    let cur = srcMesh;
+    while (cur) {
+      if (!cur.visible) { vis = false; break; }
+      cur = cur.parent;
+    }
+    if (!vis) continue;
+
+    const geo = srcMesh.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    if (!bb) continue;
+
+    // Быстрая проверка пересечения мирового boundingBox меша с плоскостью
+    srcMesh.updateWorldMatrix(true, false);
+    const matW = srcMesh.matrixWorld;
+    _meshCorners[0].set(bb.min.x, bb.min.y, bb.min.z).applyMatrix4(matW);
+    _meshCorners[1].set(bb.min.x, bb.min.y, bb.max.z).applyMatrix4(matW);
+    _meshCorners[2].set(bb.min.x, bb.max.y, bb.min.z).applyMatrix4(matW);
+    _meshCorners[3].set(bb.min.x, bb.max.y, bb.max.z).applyMatrix4(matW);
+    _meshCorners[4].set(bb.max.x, bb.min.y, bb.min.z).applyMatrix4(matW);
+    _meshCorners[5].set(bb.max.x, bb.min.y, bb.max.z).applyMatrix4(matW);
+    _meshCorners[6].set(bb.max.x, bb.max.y, bb.min.z).applyMatrix4(matW);
+    _meshCorners[7].set(bb.max.x, bb.max.y, bb.max.z).applyMatrix4(matW);
+
+    let minD = Infinity;
+    let maxD = -Infinity;
+    for (let c = 0; c < 8; c++) {
+      const d = plane.distanceToPoint(_meshCorners[c]);
+      if (d < minD) minD = d;
+      if (d > maxD) maxD = d;
+    }
+    if (minD > eps || maxD < -eps) continue;
+
+    const pos = geo.attributes.position;
+    const idx = geo.index;
+    const triCount = idx ? idx.count / 3 : pos.count / 3;
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+
+      _vA.fromBufferAttribute(pos, i0).applyMatrix4(matW);
+      _vB.fromBufferAttribute(pos, i1).applyMatrix4(matW);
+      _vC.fromBufferAttribute(pos, i2).applyMatrix4(matW);
+
+      const dA = plane.distanceToPoint(_vA);
+      const dB = plane.distanceToPoint(_vB);
+      const dC = plane.distanceToPoint(_vC);
+
+      // Игнорируем треугольники целиком по одну сторону или лежащие в самой плоскости
+      if ((dA > eps && dB > eps && dC > eps) || (dA < -eps && dB < -eps && dC < -eps)) continue;
+      if (Math.abs(dA) <= eps && Math.abs(dB) <= eps && Math.abs(dC) <= eps) continue;
+
+      let hits = 0;
+      const addEdge = (u, v, du, dv) => {
+        if ((du > eps && dv < -eps) || (du < -eps && dv > eps)) {
+          const frac = du / (du - dv);
+          const target = hits === 0 ? _p1 : _p2;
+          target.lerpVectors(u, v, frac);
+          hits++;
+        } else if (Math.abs(du) <= eps && Math.abs(dv) > eps) {
+          const target = hits === 0 ? _p1 : _p2;
+          target.copy(u);
+          hits++;
+        }
+      };
+
+      addEdge(_vA, _vB, dA, dB);
+      if (hits < 2) addEdge(_vB, _vC, dB, dC);
+      if (hits < 2) addEdge(_vC, _vA, dC, dA);
+
+      if (hits === 2 && _p1.distanceToSquared(_p2) > 0.04) {
+        segCoords.push(
+          _p1.x + n.x * lift, _p1.y + n.y * lift, _p1.z + n.z * lift,
+          _p2.x + n.x * lift, _p2.y + n.y * lift, _p2.z + n.z * lift
+        );
+      }
+    }
+  }
+
+  st.outlineMesh.geometry.dispose();
+  const nextGeo = new THREE.BufferGeometry();
+  nextGeo.setAttribute('position', new THREE.Float32BufferAttribute(segCoords, 3));
+  st.outlineMesh.geometry = nextGeo;
+  st.outlineMesh.visible = segCoords.length > 0;
+}
+
+function updateStencilCaps(activeMap) {
+  for (let i = 0; i < clipKeys.length; i++) {
+    const key = clipKeys[i];
+    const isActive = Boolean(activeMap[key]);
+    if (!isActive) {
+      const st = stencilCapState[key];
+      if (st) {
+        st.capMesh.visible = false;
+        st.outlineMesh.visible = false;
+        for (const sm of st.stencilMeshes) sm.visible = false;
+      }
+      continue;
+    }
+
+    const st = ensureStencilCapForPlane(key, i);
+    st.capMesh.visible = true;
+    // Позиционируем заглушку на +0.08 мм внутрь видимой стороны плоскости,
+    // чтобы глобальная плоскость отсечения никогда не срезала саму заглушку
+    st.plane.coplanarPoint(st.capMesh.position);
+    st.capMesh.position.addScaledVector(st.plane.normal, 0.08);
+    const lookTarget = st.capMesh.position.clone().sub(st.plane.normal);
+    st.capMesh.lookAt(lookTarget);
+
+    for (const sm of st.stencilMeshes) {
+      let vis = true;
+      let cur = sm.userData.sourceMesh;
+      while (cur) {
+        if (!cur.visible) { vis = false; break; }
+        cur = cur.parent;
+      }
+      sm.visible = vis;
+    }
+
+    updateSectionOutline(st);
+  }
+}
+
+function setupClipSliders() {
+  const panel = document.getElementById('clip-panel');
+  const btnClip = document.getElementById('btn-clip');
+  if (!panel || !btnClip) return;
+
+  const axes = [
+    { key: 'x', minEl: document.getElementById('clip-x-min'), maxEl: document.getElementById('clip-x-max'), fill: document.getElementById('clip-x-fill'), label: document.getElementById('clip-x-val') },
+    { key: 'y', minEl: document.getElementById('clip-y-min'), maxEl: document.getElementById('clip-y-max'), fill: document.getElementById('clip-y-fill'), label: document.getElementById('clip-y-val') },
+    { key: 'z', minEl: document.getElementById('clip-z-min'), maxEl: document.getElementById('clip-z-max'), fill: document.getElementById('clip-z-fill'), label: document.getElementById('clip-z-val') },
+  ];
+
+  const applyClip = () => {
+    if (modelBox.isEmpty()) return;
+    let anyActive = false;
+    const activeMap = {};
+    const pad = 6; // небольшой запас 6 мм по краям модели
+
+    for (const ax of axes) {
+      let vMin = Number(ax.minEl.value);
+      let vMax = Number(ax.maxEl.value);
+      if (vMin > vMax - 10) {
+        vMin = Math.max(0, vMax - 10);
+        ax.minEl.value = String(vMin);
+      }
+      const pMin = vMin / 1000;
+      const pMax = vMax / 1000;
+      ax.fill.style.left = `${pMin * 100}%`;
+      ax.fill.style.right = `${(1 - pMax) * 100}%`;
+
+      const bMin = modelBox.min[ax.key] - pad;
+      const bMax = modelBox.max[ax.key] + pad;
+      const span = Math.max(1, bMax - bMin);
+      const cutLo = bMin + span * pMin;
+      const cutHi = bMin + span * pMax;
+
+      const realSpan = Math.round(modelSize[ax.key]);
+      ax.label.textContent = `${Math.round(realSpan * pMin)} — ${Math.round(realSpan * pMax)} мм`;
+
+      const loOn = vMin > 0;
+      const hiOn = vMax < 1000;
+      if (loOn || hiOn) anyActive = true;
+      activeMap[`${ax.key}Min`] = loOn;
+      activeMap[`${ax.key}Max`] = hiOn;
+      clipPlanes[`${ax.key}Min`].constant = loOn ? -cutLo : Infinity;
+      clipPlanes[`${ax.key}Max`].constant = hiOn ? cutHi : Infinity;
+    }
+
+    renderer.clippingPlanes = anyActive
+      ? [clipPlanes.xMin, clipPlanes.xMax, clipPlanes.yMin, clipPlanes.yMax, clipPlanes.zMin, clipPlanes.zMax]
+      : [];
+    updateStencilCaps(activeMap);
+    btnClip.classList.toggle('active', anyActive || !panel.classList.contains('hidden'));
+  };
+
+  for (const ax of axes) {
+    ax.minEl.addEventListener('input', () => {
+      if (Number(ax.minEl.value) > Number(ax.maxEl.value) - 10) {
+        ax.minEl.value = String(Math.max(0, Number(ax.maxEl.value) - 10));
+      }
+      applyClip();
+    });
+    ax.maxEl.addEventListener('input', () => {
+      if (Number(ax.maxEl.value) < Number(ax.minEl.value) + 10) {
+        ax.maxEl.value = String(Math.min(1000, Number(ax.minEl.value) + 10));
+      }
+      applyClip();
+    });
+  }
+
+  document.getElementById('btn-clip-reset').addEventListener('click', () => {
+    for (const ax of axes) {
+      ax.minEl.value = '0';
+      ax.maxEl.value = '1000';
+    }
+    applyClip();
+  });
+
+  btnClip.addEventListener('click', () => {
+    panel.classList.toggle('hidden');
+    applyClip();
+  });
+  document.getElementById('btn-clip-close').addEventListener('click', () => {
+    panel.classList.add('hidden');
+    applyClip();
+  });
+
+  window.__updateClipBounds = applyClip;
+}
+setupClipSliders();
+
 // ===== 3D-ЛИНЕЙКА =====
 let rulerActive = false;
 let rulerPts = [];
@@ -567,8 +1183,10 @@ function easeInOut(t) {
 }
 
 function updateAnimations(dt) {
+  let anyMoved = false;
   for (const item of animatedItems) {
     if (Math.abs(item.progress - item.target) < 0.001) continue;
+    anyMoved = true;
     const speed = 2.1;
     if (item.progress < item.target) {
       item.progress = Math.min(item.target, item.progress + dt * speed);
@@ -589,6 +1207,10 @@ function updateAnimations(dt) {
       item.group.position.copy(item.slideVec).multiplyScalar(k);
     }
   }
+  // Если во время анимации включён разрез — обновляем контуры среза синхронно с движением дверцы
+  if (anyMoved && renderer.clippingPlanes.length > 0 && window.__updateClipBounds) {
+    window.__updateClipBounds();
+  }
 }
 
 // ===== UI-ПАНЕЛЬ СОСТАВА И МАТЕРИАЛОВ =====
@@ -607,6 +1229,7 @@ function populateSidePanel(topGroups, matMap) {
     cb.checked = true;
     cb.addEventListener('change', () => {
       obj.visible = cb.checked;
+      if (window.__updateClipBounds) window.__updateClipBounds();
     });
     const span = document.createElement('span');
     span.className = 'tree-label';
@@ -630,6 +1253,7 @@ function populateSidePanel(topGroups, matMap) {
     cb.checked = true;
     cb.addEventListener('change', () => {
       for (const m of mat.userData.meshes) m.visible = cb.checked;
+      if (window.__updateClipBounds) window.__updateClipBounds();
     });
     const sw = document.createElement('span');
     sw.className = 'tree-swatch';
@@ -791,8 +1415,9 @@ async function init() {
 
     loaderText.textContent = 'Построение 3D-геометрии…';
     currentMatMap = createMaterialLibrary(sceneData.materials || [], config);
-    const topGroups = buildSceneTree(sceneData.nodes || [], currentMatMap);
+    const topGroups = buildSceneTree(sceneData.nodes || [], currentMatMap, sceneData.furnMeshes || {});
     centerModelAndShadow();
+    if (window.__updateClipBounds) window.__updateClipBounds();
     setCameraView('iso');
     populateSidePanel(topGroups, currentMatMap);
 

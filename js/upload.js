@@ -1,0 +1,639 @@
+import { parseB3DArrayBuffer } from './b3d-parser-browser.js';
+
+const API_BASE = 'https://api.github.com';
+const STORAGE_KEY_SESSION = 'mebel3d_staff_session_v2';
+
+const TRANSLIT = {
+  а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'e',ж:'zh',з:'z',и:'i',й:'y',
+  к:'k',л:'l',м:'m',н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',
+  х:'h',ц:'ts',ч:'ch',ш:'sh',щ:'sch',ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya',
+};
+
+let publicConfig = null;
+let gh = null; // { owner, repo, branch, baseUrl, token }
+let staffName = '';
+let allModels = [];
+let pendingFile = null;
+let replaceSlug = null;
+
+const toastEl = document.getElementById('toast');
+let toastTimer;
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3400);
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function makeSlug(title) {
+  const base = String(title || 'project')
+    .toLowerCase()
+    .split('')
+    .map((ch) => (TRANSLIT[ch] !== undefined ? TRANSLIT[ch] : ch))
+    .join('')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  const randBytes = new Uint8Array(3);
+  crypto.getRandomValues(randBytes);
+  const rand = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return base ? `${base}-${rand}` : rand;
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function strToBase64(str) {
+  return bytesToBase64(new TextEncoder().encode(str));
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function base64ToStr(b64) {
+  return new TextDecoder('utf-8').decode(base64ToBytes(b64));
+}
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function decryptTeamRecord(record, normLogin, password, iterations = 100000) {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(`${normLogin}:${password}`),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  const aesKey = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: base64ToBytes(record.s),
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToBytes(record.i) },
+    aesKey,
+    base64ToBytes(record.d)
+  );
+  return JSON.parse(new TextDecoder('utf-8').decode(plainBuf));
+}
+
+async function fetchTeamAccessFile() {
+  const res = await fetch(`./team-access.json?v=${Date.now()}`);
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+async function ghFetch(method, endpoint, body) {
+  const headers = {
+    Authorization: `Bearer ${gh.token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const opts = { method, headers };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(`${API_BASE}${endpoint}`, opts);
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function getRepoFile(repoPath) {
+  const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+  const res = await ghFetch(
+    'GET',
+    `/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${enc}?ref=${encodeURIComponent(gh.branch)}&_=${Date.now()}`
+  );
+  if (!res.ok) return null;
+  return res.data;
+}
+
+async function putRepoFile(repoPath, base64Content, message, knownSha) {
+  const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+  const endpoint = `/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${enc}`;
+  let sha = knownSha;
+  if (!sha) {
+    const existing = await getRepoFile(repoPath);
+    if (existing?.sha) sha = existing.sha;
+  }
+  const payload = { message, content: base64Content, branch: gh.branch };
+  if (sha) payload.sha = sha;
+  const res = await ghFetch('PUT', endpoint, payload);
+  if (!res.ok) {
+    throw new Error(`Ошибка GitHub (${repoPath}): ${res.data?.message || res.status}`);
+  }
+  return res.data;
+}
+
+async function deleteRepoFile(repoPath, message) {
+  const existing = await getRepoFile(repoPath);
+  if (!existing?.sha) return;
+  const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+  await ghFetch(
+    'DELETE',
+    `/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${enc}`,
+    { message, sha: existing.sha, branch: gh.branch }
+  );
+}
+
+function buildStaticModelHtml(meta) {
+  const brandName = publicConfig?.brand?.name || '3D-просмотр';
+  const baseUrl = gh.baseUrl.replace(/\/+$/, '');
+  const thumbUrl = meta.hasThumb ? `${baseUrl}/models/${encodeURIComponent(meta.slug)}/thumb.png` : '';
+  const pageTitle = `${meta.title} — ${brandName}`;
+  const desc = meta.note || `Интерактивный 3D-просмотр проекта «${meta.title}»`;
+
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta property="og:title" content="${escapeHtml(meta.title)}" />
+  <meta property="og:description" content="${escapeHtml(desc)}" />
+  <meta property="og:image" content="${escapeHtml(thumbUrl)}" />
+  <meta property="og:type" content="website" />
+  <link rel="stylesheet" href="../../css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body class="viewer-body" data-slug="${escapeHtml(meta.slug)}" data-mode="static" data-base="../../">
+  <div id="loader" class="loader-overlay">
+    <div class="spinner"></div>
+    <div id="loader-text" style="font-weight:600;color:#374151">Загрузка 3D-модели…</div>
+  </div>
+  <div id="canvas-wrap"></div>
+  <header class="topbar">
+    <div class="brand-card">
+      <div class="brand-dot" id="brand-initials">3D</div>
+      <div class="brand-meta">
+        <div class="brand-title" id="model-title">Загрузка…</div>
+        <div class="brand-sub" id="brand-name">3D-просмотр проекта</div>
+      </div>
+    </div>
+    <div class="top-actions" id="top-actions">
+      <a id="btn-contact" class="pill-btn primary" href="#" target="_blank" rel="noopener" style="display:none"><span>Связаться</span></a>
+      <button id="btn-panel" class="pill-btn" title="Состав и материалы"><span>Состав</span></button>
+    </div>
+  </header>
+  <div id="status-banner" class="status-banner hidden"></div>
+  <div id="note-box" class="note-box hidden"></div>
+  <aside id="side-panel" class="side-panel hidden">
+    <div class="panel-header">
+      <div class="panel-tabs">
+        <button class="panel-tab active" data-tab="objects">Объекты</button>
+        <button class="panel-tab" data-tab="materials">Материалы</button>
+      </div>
+      <button id="btn-close-panel" class="panel-close" title="Закрыть">×</button>
+    </div>
+    <div class="panel-body" id="panel-objects"></div>
+    <div class="panel-body" id="panel-materials" style="display:none"></div>
+  </aside>
+  <nav class="dock">
+    <button class="dock-btn" id="btn-fit" title="Вписать в экран">Вписать</button>
+    <button class="dock-btn" data-view="front" title="Вид спереди">Спереди</button>
+    <button class="dock-btn" data-view="iso" title="Изометрия">3D</button>
+    <button class="dock-btn" data-view="top" title="Вид сверху">Сверху</button>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" id="btn-anim" style="display:none" title="Открыть / закрыть дверцы и ящики">Открыть</button>
+    <button class="dock-btn" id="btn-edges" title="Показать / скрыть контуры деталей">Контуры</button>
+    <button class="dock-btn" id="btn-xray" title="Полупрозрачный режим">Прозрачно</button>
+    <button class="dock-btn" id="btn-ruler" title="Измерить расстояние между 2 точками">Линейка</button>
+    <div class="dock-sep"></div>
+    <button class="dock-btn" id="btn-theme" title="Переключить фон">Фон</button>
+    <button class="dock-btn" id="btn-shot" title="Сохранить скриншот">Фото</button>
+  </nav>
+  <script type="module" src="../../js/viewer.js"></script>
+</body>
+</html>`;
+}
+
+// Чтение и атомарное обновление общего списка проектов models/index.json
+async function fetchModelsIndex() {
+  const file = await getRepoFile('models/index.json');
+  if (!file || !file.content) return { list: [], sha: null };
+  try {
+    const parsed = JSON.parse(base64ToStr(file.content));
+    return { list: Array.isArray(parsed) ? parsed : [], sha: file.sha };
+  } catch {
+    return { list: [], sha: file.sha };
+  }
+}
+
+async function saveModelsIndex(updater, commitMsg) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { list, sha } = await fetchModelsIndex();
+    const nextList = updater(list);
+    try {
+      await putRepoFile('models/index.json', strToBase64(JSON.stringify(nextList, null, 2)), commitMsg, sha || undefined);
+      allModels = nextList;
+      return nextList;
+    } catch (err) {
+      if (attempt === 2) throw err;
+    }
+  }
+}
+
+function setProgress(pct, text) {
+  const bar = document.getElementById('progress-bar');
+  const fill = document.getElementById('progress-fill');
+  const st = document.getElementById('upload-status');
+  if (pct === null) {
+    bar.style.display = 'none';
+    st.textContent = text || '';
+  } else {
+    bar.style.display = 'block';
+    fill.style.width = `${pct}%`;
+    st.textContent = text || '';
+  }
+}
+
+async function publishB3DFile(file, { title, note, existingSlug }) {
+  setProgress(10, 'Разбираем геометрию .b3d в браузере…');
+  const ab = await file.arrayBuffer();
+  const parsed = await parseB3DArrayBuffer(ab);
+
+  const baseName = file.name.replace(/\.(b3d|f3d)$/i, '');
+  const finalTitle = (title && title.trim()) || parsed.meta.name || baseName || 'Проект мебели';
+  const slug = existingSlug || makeSlug(finalTitle);
+  const now = new Date().toISOString();
+  const publicUrl = `${gh.baseUrl.replace(/\/+$/, '')}/m/${encodeURIComponent(slug)}/`;
+
+  const prev = existingSlug ? allModels.find((x) => x.slug === existingSlug) : null;
+  const meta = {
+    slug,
+    title: finalTitle,
+    note: note !== undefined ? note.trim() : (prev?.note || ''),
+    author: staffName || prev?.author || 'Команда',
+    originalFilename: file.name,
+    hasThumb: Boolean(parsed.thumbnail),
+    meshCount: parsed.meta.meshCount,
+    animCount: parsed.meta.animCount,
+    materialCount: parsed.meta.materialCount,
+    publicUrl,
+    createdAt: prev?.createdAt || now,
+    updatedAt: now,
+  };
+
+  setProgress(35, 'Загружаем 3D-сцену в облако…');
+  const sceneJson = JSON.stringify({ meta, materials: parsed.materials, nodes: parsed.nodes });
+  await putRepoFile(`models/${slug}/scene.json`, strToBase64(sceneJson), `${staffName}: scene ${slug}`);
+
+  if (parsed.thumbnail) {
+    setProgress(60, 'Загружаем превью…');
+    await putRepoFile(`models/${slug}/thumb.png`, bytesToBase64(parsed.thumbnail), `${staffName}: thumb ${slug}`);
+  }
+
+  setProgress(80, 'Создаём страницу для клиента…');
+  const html = buildStaticModelHtml(meta);
+  await putRepoFile(`m/${slug}/index.html`, strToBase64(html), `${staffName}: page ${slug}`);
+
+  setProgress(92, 'Обновляем общий список проектов…');
+  await saveModelsIndex((list) => {
+    const filtered = list.filter((x) => x.slug !== slug);
+    filtered.unshift(meta);
+    return filtered;
+  }, `${staffName}: update index (${slug})`);
+
+  setProgress(null, '');
+  return meta;
+}
+
+// ===== UI =====
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+const selectedFileEl = document.getElementById('selected-file');
+const titleInput = document.getElementById('title-input');
+const noteInput = document.getElementById('note-input');
+const uploadBtn = document.getElementById('upload-btn');
+const replaceInput = document.getElementById('replace-input');
+const searchInput = document.getElementById('search-input');
+const authorFilter = document.getElementById('author-filter');
+
+function selectFile(file) {
+  if (!file) return;
+  pendingFile = file;
+  selectedFileEl.innerHTML = `Выбран файл: <strong>${escapeHtml(file.name)}</strong> (${(file.size / 1024).toFixed(0)} КБ)`;
+  if (!titleInput.value.trim()) titleInput.value = file.name.replace(/\.(b3d|f3d)$/i, '');
+  uploadBtn.disabled = false;
+}
+
+dropZone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => selectFile(fileInput.files[0]));
+dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files[0]) selectFile(e.dataTransfer.files[0]);
+});
+
+uploadBtn.addEventListener('click', async () => {
+  if (!pendingFile) return;
+  uploadBtn.disabled = true;
+  try {
+    const meta = await publishB3DFile(pendingFile, {
+      title: titleInput.value,
+      note: noteInput.value,
+    });
+    try { await navigator.clipboard.writeText(meta.publicUrl); } catch {}
+    toast('Опубликовано 24/7! Постоянная ссылка скопирована (станет доступна через ~20–40 сек)');
+    pendingFile = null;
+    fileInput.value = '';
+    titleInput.value = '';
+    noteInput.value = '';
+    selectedFileEl.textContent = 'Разбор идёт прямо в вашем браузере — исходный .b3d остаётся на ПК';
+    renderModels();
+  } catch (err) {
+    setProgress(null, 'Ошибка: ' + err.message);
+    uploadBtn.disabled = false;
+  }
+});
+
+replaceInput.addEventListener('change', async () => {
+  const file = replaceInput.files[0];
+  if (!file || !replaceSlug) return;
+  try {
+    const meta = await publishB3DFile(file, { existingSlug: replaceSlug });
+    toast(`Проект «${meta.title}» обновлён по старой ссылке!`);
+    renderModels();
+  } catch (err) {
+    setProgress(null, '');
+    toast('Ошибка обновления: ' + err.message);
+  } finally {
+    replaceInput.value = '';
+    replaceSlug = null;
+  }
+});
+
+function fmtDate(iso) {
+  return new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function updateAuthorFilter() {
+  const current = authorFilter.value;
+  const authors = Array.from(new Set(allModels.map((m) => m.author).filter(Boolean))).sort();
+  authorFilter.innerHTML = '<option value="">Все сотрудники</option>';
+  for (const a of authors) {
+    const opt = document.createElement('option');
+    opt.value = a;
+    opt.textContent = a;
+    if (a === current) opt.selected = true;
+    authorFilter.append(opt);
+  }
+}
+
+function renderModels() {
+  updateAuthorFilter();
+  const q = searchInput.value.trim().toLowerCase();
+  const author = authorFilter.value;
+  const filtered = allModels.filter((m) => {
+    if (author && m.author !== author) return false;
+    if (q && !`${m.title} ${m.note || ''} ${m.author || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  document.getElementById('models-count').textContent = `Проектов: ${filtered.length} из ${allModels.length}`;
+  const grid = document.getElementById('models-grid');
+  grid.innerHTML = '';
+
+  if (filtered.length === 0) {
+    grid.innerHTML = '<div style="color:var(--muted);padding:12px">Проектов пока нет. Перетащите первый файл .b3d выше.</div>';
+    return;
+  }
+
+  const baseUrl = gh.baseUrl.replace(/\/+$/, '');
+  for (const m of filtered) {
+    const link = m.publicUrl || `${baseUrl}/m/${encodeURIComponent(m.slug)}/`;
+    const thumb = m.hasThumb ? `./models/${encodeURIComponent(m.slug)}/thumb.png?t=${encodeURIComponent(m.updatedAt)}` : '';
+    const card = document.createElement('article');
+    card.className = 'card model-card';
+    card.innerHTML = `
+      <div class="model-thumb">
+        <span class="author-tag">${escapeHtml(m.author || 'Команда')}</span>
+        ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : '<span style="color:var(--muted)">Нет превью</span>'}
+      </div>
+      <div class="model-body">
+        <h3 class="model-title">${escapeHtml(m.title)}</h3>
+        ${m.note ? `<div style="font-size:13px;color:#374151">${escapeHtml(m.note)}</div>` : ''}
+        <div class="model-meta">
+          <span>Деталей: ${m.meshCount || 0}</span>
+          ${m.animCount ? `<span>• Анимаций: ${m.animCount}</span>` : ''}
+          <span>• ${fmtDate(m.updatedAt)}</span>
+        </div>
+        <div class="model-actions">
+          <button class="btn primary copy-btn">Ссылка 24/7</button>
+          <a class="btn" href="${link}" target="_blank" rel="noopener">Открыть 3D</a>
+          <button class="btn replace-btn" title="Обновить модель без смены ссылки">Заменить .b3d</button>
+          <button class="btn danger del-btn">Удалить</button>
+        </div>
+      </div>
+    `;
+
+    card.querySelector('.copy-btn').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        toast('Постоянная ссылка скопирована!');
+      } catch {
+        prompt('Ссылка для клиента:', link);
+      }
+    });
+    card.querySelector('.replace-btn').addEventListener('click', () => {
+      replaceSlug = m.slug;
+      replaceInput.click();
+    });
+    card.querySelector('.del-btn').addEventListener('click', async () => {
+      if (!confirm(`Удалить проект «${m.title}» из облака?`)) return;
+      toast('Удаляем проект…');
+      try {
+        await deleteRepoFile(`m/${m.slug}/index.html`, `${staffName}: remove ${m.slug}`);
+        await deleteRepoFile(`models/${m.slug}/scene.json`, `${staffName}: remove ${m.slug}`);
+        await deleteRepoFile(`models/${m.slug}/thumb.png`, `${staffName}: remove ${m.slug}`);
+        await saveModelsIndex((list) => list.filter((x) => x.slug !== m.slug), `${staffName}: remove ${m.slug} from index`);
+        toast('Проект удалён');
+        renderModels();
+      } catch (err) {
+        toast('Ошибка удаления: ' + err.message);
+      }
+    });
+    grid.append(card);
+  }
+}
+
+searchInput.addEventListener('input', renderModels);
+authorFilter.addEventListener('change', renderModels);
+document.getElementById('refresh-btn').addEventListener('click', async () => {
+  toast('Обновляем список…');
+  const { list } = await fetchModelsIndex();
+  allModels = list;
+  renderModels();
+  toast('Список обновлён');
+});
+
+async function enterCabinet(session) {
+  gh.token = session.token;
+  staffName = session.name;
+  document.getElementById('current-user-name').textContent = staffName;
+  document.getElementById('login-view').style.display = 'none';
+  document.getElementById('app-view').style.display = 'block';
+
+  const { list } = await fetchModelsIndex();
+  allModels = list;
+  renderModels();
+}
+
+async function tryLogin(login, password) {
+  const errEl = document.getElementById('login-err');
+  errEl.textContent = '';
+  const normLogin = String(login || '').trim().toLowerCase();
+  const pass = String(password || '').trim();
+  if (!normLogin || !pass) {
+    errEl.textContent = 'Введите логин и пароль';
+    return false;
+  }
+
+  const teamData = await fetchTeamAccessFile();
+  if (!teamData || !Array.isArray(teamData.users) || teamData.users.length === 0) {
+    errEl.textContent = 'Список сотрудников ещё не настроен руководителем (добавьте участника в админке).';
+    return false;
+  }
+
+  const loginHash = await sha256Hex(normLogin);
+  const record = teamData.users.find((u) => u.h === loginHash);
+  if (!record) {
+    errEl.textContent = 'Неверный логин или пароль';
+    return false;
+  }
+
+  let decrypted;
+  try {
+    decrypted = await decryptTeamRecord(record, normLogin, pass, teamData.iterations || 100000);
+  } catch {
+    errEl.textContent = 'Неверный логин или пароль';
+    return false;
+  }
+
+  gh.token = decrypted.token;
+  const check = await ghFetch('GET', `/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`);
+  if (!check.ok || !check.data?.permissions?.push) {
+    gh.token = '';
+    errEl.textContent = 'Доступ к облаку временно недоступен — сообщите руководителю.';
+    return false;
+  }
+
+  const session = {
+    token: decrypted.token,
+    name: decrypted.name || normLogin,
+    login: normLogin,
+    loginHash,
+  };
+  localStorage.setItem(STORAGE_KEY_SESSION, JSON.stringify(session));
+  await enterCabinet(session);
+  return true;
+}
+
+document.getElementById('login-btn').addEventListener('click', async () => {
+  const btn = document.getElementById('login-btn');
+  btn.disabled = true;
+  btn.textContent = 'Проверяем вход…';
+  await tryLogin(document.getElementById('login-user').value, document.getElementById('login-pass').value);
+  btn.disabled = false;
+  btn.textContent = 'Войти в кабинет';
+});
+
+document.getElementById('login-pass').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('login-btn').click();
+});
+
+document.getElementById('logout-btn').addEventListener('click', () => {
+  localStorage.removeItem(STORAGE_KEY_SESSION);
+  location.reload();
+});
+
+async function boot() {
+  try {
+    const res = await fetch(`./public-config.json?v=${Date.now()}`);
+    if (!res.ok) throw new Error('Не найден public-config.json — сначала опубликуйте настройки из локальной админки');
+    publicConfig = await res.json();
+
+    const brandName = publicConfig.brand?.name || '3D-проекты';
+    if (publicConfig.brand?.accentColor) {
+      document.documentElement.style.setProperty('--accent', publicConfig.brand.accentColor);
+    }
+    document.getElementById('login-brand').textContent = `${brandName} — Вход для команды`;
+    document.getElementById('app-brand').textContent = `${brandName} — Кабинет команды`;
+
+    const ghMeta = publicConfig.github || {};
+    if (!ghMeta.owner || !ghMeta.repo) {
+      throw new Error('В public-config.json не указан репозиторий GitHub');
+    }
+    gh = {
+      owner: ghMeta.owner,
+      repo: ghMeta.repo,
+      branch: ghMeta.branch || 'main',
+      baseUrl: ghMeta.baseUrl || `${location.origin}${location.pathname.replace(/\/[^/]*$/, '')}`,
+      token: '',
+    };
+
+    const rawSession = localStorage.getItem(STORAGE_KEY_SESSION);
+    if (rawSession) {
+      try {
+        const session = JSON.parse(rawSession);
+        // Проверяем, что сотрудник всё ещё есть в актуальном team-access.json (не удалён)
+        const teamData = await fetchTeamAccessFile();
+        const stillActive = Boolean(teamData?.users?.some((u) => u.h === session.loginHash));
+        if (stillActive && session.token) {
+          await enterCabinet(session);
+          return;
+        }
+        localStorage.removeItem(STORAGE_KEY_SESSION);
+      } catch {
+        localStorage.removeItem(STORAGE_KEY_SESSION);
+      }
+    }
+    document.getElementById('login-view').style.display = 'grid';
+  } catch (err) {
+    document.getElementById('login-view').style.display = 'grid';
+    document.getElementById('login-err').textContent = err.message;
+  }
+}
+
+boot();

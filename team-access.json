@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "iterations": 100000,
+  "updatedAt": "2026-12-06T18:56:11.473Z",
+  "users": [
+    {
+      "h": "f5406ff5a4f53f58434d38b0b171d921b73a0582359e5171e073f746f3cd351f",
+      "s": "PvrGbMa+pWqBASbf0QqQkA==",
+      "i": "jTcGAbRJiZWWp1iC",
+      "d": "XkkRE3pFLy/l8qv5u9rHvYousgnwPQnCIGHCsEUE0NBrLiPAa1K7GzuJKYzta2t/4ulFQmxqQPGyZQTnXklSy7zHZWojcIJjrcCdv/2Mk+EEf6B+9Wgh1KCwuoxsQGXprtKd4QOj/ynw7uV2B+ALDg=="
+    }
+  ]
+}

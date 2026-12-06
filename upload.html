@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Загрузка 3D-проектов — Кабинет команды</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <style>
+    .auth-card { max-width: 440px; margin: 10vh auto; padding: 28px; display: grid; gap: 14px; }
+    .auth-card h2 { margin: 0; font-size: 21px; }
+    .auth-card p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+    .toolbar-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
+    .toolbar-row .input { max-width: 280px; }
+    .author-tag { position: absolute; top: 10px; left: 10px; background: rgba(17, 24, 39, 0.8); color: #fff; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 99px; }
+    .user-pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 99px; background: #fff; border: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+    .progress-bar { height: 6px; border-radius: 99px; background: #e5e7eb; overflow: hidden; display: none; }
+    .progress-bar > div { height: 100%; background: var(--accent); width: 0%; transition: width 0.25s ease; }
+  </style>
+</head>
+<body>
+  <!-- Экран входа для сотрудника -->
+  <div id="login-view" class="card auth-card" style="display:none">
+    <h2 id="login-brand">Рабочий кабинет 3D</h2>
+    <p>Введите логин и пароль, которые выдал руководитель.</p>
+    <div>
+      <label style="display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px">Логин</label>
+      <input id="login-user" class="input" type="text" autocomplete="username" placeholder="Например, alexey" />
+    </div>
+    <div>
+      <label style="display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px">Пароль</label>
+      <input id="login-pass" class="input" type="password" autocomplete="current-password" placeholder="Ваш пароль" />
+    </div>
+    <button id="login-btn" class="btn primary">Войти в кабинет</button>
+    <div id="login-err" style="color:var(--danger);font-size:13px"></div>
+  </div>
+
+  <!-- Основной кабинет команды -->
+  <div id="app-view" class="admin-wrap" style="display:none">
+    <header class="admin-header">
+      <div>
+        <h1 id="app-brand">3D-проекты команды</h1>
+        <p>Перетащите <strong>.b3d</strong> из БАЗИС-Мебельщика — получите постоянную ссылку 24/7 для клиента</p>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <span class="user-pill">
+          <span id="current-user-name">Сотрудник</span>
+          <button id="logout-btn" class="btn" style="padding:4px 9px;font-size:12px">Выйти</button>
+        </span>
+      </div>
+    </header>
+
+    <!-- Загрузка нового .b3d -->
+    <section class="card upload-form">
+      <div id="drop-zone" class="upload-zone">
+        <div style="font-size:17px;font-weight:700;margin-bottom:6px">Перетащите файл .b3d сюда или нажмите для выбора</div>
+        <div id="selected-file" style="font-size:13.5px;color:var(--muted)">Разбор идёт прямо в вашем браузере — исходный .b3d остаётся на ПК</div>
+        <input id="file-input" type="file" accept=".b3d,.f3d" style="display:none" />
+      </div>
+
+      <div class="form-row">
+        <input id="title-input" class="input" type="text" placeholder="Название проекта для клиента (например, «Кухня Иванова»)" />
+        <input id="note-input" class="input" type="text" placeholder="Комментарий на экране 3D (необязательно)" />
+      </div>
+
+      <div class="progress-bar" id="progress-bar"><div id="progress-fill"></div></div>
+
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <button id="upload-btn" class="btn primary" disabled>Опубликовать 24/7 и скопировать ссылку</button>
+        <span id="upload-status" style="font-size:13.5px;color:var(--muted)"></span>
+      </div>
+    </section>
+
+    <!-- Фильтры и поиск -->
+    <div class="toolbar-row">
+      <input id="search-input" class="input" type="search" placeholder="Поиск по названию проекта…" />
+      <select id="author-filter" class="input" style="max-width:220px">
+        <option value="">Все сотрудники</option>
+      </select>
+      <button id="refresh-btn" class="btn">Обновить список</button>
+      <span id="models-count" style="font-size:13px;color:var(--muted);margin-left:auto"></span>
+    </div>
+
+    <!-- Список проектов -->
+    <section id="models-grid" class="models-grid"></section>
+  </div>
+
+  <input id="replace-input" type="file" accept=".b3d,.f3d" style="display:none" />
+  <div id="toast" class="toast"></div>
+
+  <script type="module" src="./js/upload.js"></script>
+</body>
+</html>

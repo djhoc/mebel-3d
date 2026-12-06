@@ -57,5 +57,11 @@
       "metalness": 0.15
     }
   },
+  "github": {
+    "owner": "Djhoc",
+    "repo": "mebel-3d",
+    "branch": "main",
+    "baseUrl": "https://Djhoc.github.io/mebel-3d"
+  },
   "textures": []
 }

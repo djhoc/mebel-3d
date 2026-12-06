@@ -376,6 +376,133 @@ html, body {
   display: none;
 }
 
+/* Панель разреза модели (двойные ползунки X / Y / Z) */
+.clip-panel {
+  position: fixed;
+  bottom: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(390px, calc(100vw - 24px));
+  background: var(--surface);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px 16px;
+  z-index: 24;
+  display: grid;
+  gap: 12px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.clip-panel.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 10px);
+}
+
+.clip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.clip-reset {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.clip-reset:hover {
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.clip-axis {
+  display: grid;
+  gap: 5px;
+}
+
+.clip-axis-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.dual-range {
+  position: relative;
+  height: 24px;
+  display: flex;
+  align-items: center;
+}
+
+.dual-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.14);
+}
+
+.dark-theme .dual-track {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.dual-fill {
+  position: absolute;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--accent);
+  left: 0%;
+  right: 0%;
+}
+
+.dual-range input[type="range"] {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 24px;
+}
+
+.dual-range input[type="range"]::-webkit-slider-thumb {
+  pointer-events: auto;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  cursor: ew-resize;
+}
+
+.dual-range input[type="range"]::-moz-range-thumb {
+  pointer-events: auto;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  cursor: ew-resize;
+}
+
 /* Загрузчик */
 .loader-overlay {
   position: fixed;

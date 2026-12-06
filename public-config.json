@@ -51,6 +51,26 @@
       "roughness": 0.3,
       "metalness": 0.75
     },
+    "Шампань": {
+      "color": "#d5c3a6",
+      "roughness": 0.3,
+      "metalness": 0.72
+    },
+    "Нержавейка": {
+      "color": "#c8cdd4",
+      "roughness": 0.25,
+      "metalness": 0.85
+    },
+    "Сталь": {
+      "color": "#aeb4bd",
+      "roughness": 0.32,
+      "metalness": 0.8
+    },
+    "Пластик черный": {
+      "color": "#24262a",
+      "roughness": 0.52,
+      "metalness": 0.05
+    },
     "DEFAULT": {
       "color": "#c5c9d1",
       "roughness": 0.55,

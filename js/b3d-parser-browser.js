@@ -423,7 +423,126 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
     return key;
   }
 
-  const SKIP_TYPES = new Set([1001, 3001, 6000, 8002]);
+  const furnMeshes = {};
+  const furnListNode = getChild(body.root, 'FurnList');
+  if (furnListNode) {
+    for (const fNode of furnListNode.children) {
+      const fastId = getVal(fNode, 'FastID', null);
+      const triBytes = getVal(fNode, 'TriData', null);
+      if (fastId == null || !(triBytes instanceof Uint8Array) || triBytes.length < 140) continue;
+      const groups = parseTriData(triBytes);
+      if (groups.length > 0) {
+        for (const g of groups) {
+          g.material = registerMaterial(g.material || getVal(fNode, 'Name', null), null);
+        }
+        furnMeshes[String(fastId)] = groups;
+      }
+    }
+  }
+
+  const SKIP_TYPES = new Set([1001, 6000, 8002, 8100]);
+
+  function parseClipPlanes(objNode) {
+    const cpNode = getChild(objNode, 'ClipPlanes');
+    if (!cpNode || !cpNode.children.length) return null;
+    const planes = [];
+    for (const pl of cpNode.children) {
+      const x = getVal(pl, 'x', 0);
+      const y = getVal(pl, 'y', 0);
+      const z = getVal(pl, 'z', 0);
+      const d = getVal(pl, 'd', 0);
+      if (x * x + y * y + z * z > 1e-8) {
+        planes.push([
+          Math.round(x * 1e6) / 1e6,
+          Math.round(y * 1e6) / 1e6,
+          Math.round(z * 1e6) / 1e6,
+          Math.round(d * 1000) / 1000,
+        ]);
+      }
+    }
+    return planes.length ? planes : null;
+  }
+
+  function parsePanelCuts(objNode, loops, panelThick) {
+    const cutsNode = getChild(objNode, 'Cuts');
+    if (!cutsNode || !cutsNode.children.length) return { cuts: null, edgeSteps: null };
+
+    let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+    for (const lp of loops) {
+      for (const [x, y] of lp) {
+        if (x < pMinX) pMinX = x;
+        if (x > pMaxX) pMaxX = x;
+        if (y < pMinY) pMinY = y;
+        if (y > pMaxY) pMaxY = y;
+      }
+    }
+
+    const cuts = [];
+    const edgeSteps = [];
+
+    for (const cut of cutsNode.children) {
+      const cutName = cleanName(getVal(cut, 'Name', '')).toLowerCase();
+      if (cutName.includes('скруглен') || cutName.includes('фаск') || cutName.includes('скос')) continue;
+      const trajElems = parseContourBytes(getVal(cut, 'Trajectory', null));
+      const contElems = parseContourBytes(getVal(cut, 'Contour', null));
+      if (!trajElems.length) continue;
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const el of contElems) {
+        if (el.type === 'circle') {
+          minX = Math.min(minX, el.cx - el.r); maxX = Math.max(maxX, el.cx + el.r);
+          minY = Math.min(minY, el.cy - el.r); maxY = Math.max(maxY, el.cy + el.r);
+        } else if (el.type === 'line' || el.type === 'arc') {
+          minX = Math.min(minX, el.x1, el.x2); maxX = Math.max(maxX, el.x1, el.x2);
+          minY = Math.min(minY, el.y1, el.y2); maxY = Math.max(maxY, el.y1, el.y2);
+        }
+      }
+      const rawWidth = Number.isFinite(minX) ? Math.round((maxX - minX) * 10) / 10 : 4;
+      const cutMinZ = Number.isFinite(minY) ? Math.max(0, minY) : 0;
+      const cutMaxZ = Number.isFinite(maxY) ? Math.min(panelThick, maxY) : 0;
+      const depth = Math.max(0, Math.round((cutMaxZ - cutMinZ) * 10) / 10);
+      const width = Math.max(2, Math.min(80, rawWidth));
+      const front = getVal(cut, 'Front', true) !== false;
+      const lines = [];
+      for (const el of trajElems) {
+        if (el.type === 'line') {
+          lines.push([
+            Math.round(el.x1 * 10) / 10,
+            Math.round(el.y1 * 10) / 10,
+            Math.round(el.x2 * 10) / 10,
+            Math.round(el.y2 * 10) / 10,
+          ]);
+        }
+      }
+      if (!lines.length) continue;
+
+      const edgeSides = { left: false, right: false, bottom: false, top: false };
+      let allOnEdge = true;
+      const edgeTol = Math.max(width + 2, 12);
+      let anyRightOnBorder = false;
+      for (const [x1, y1, x2, y2] of lines) {
+        const isVert = Math.abs(x1 - x2) < 1.5;
+        const isHoriz = Math.abs(y1 - y2) < 1.5;
+        let matched = false;
+        if (isVert && Math.abs(x1 - pMinX) <= edgeTol) { edgeSides.left = true; matched = true; if (Math.abs(x1 - pMinX) < 1.5) anyRightOnBorder = true; }
+        if (isVert && Math.abs(x1 - pMaxX) <= edgeTol) { edgeSides.right = true; matched = true; if (Math.abs(x1 - pMaxX) < 1.5) anyRightOnBorder = true; }
+        if (isHoriz && Math.abs(y1 - pMinY) <= edgeTol) { edgeSides.bottom = true; matched = true; if (Math.abs(y1 - pMinY) < 1.5) anyRightOnBorder = true; }
+        if (isHoriz && Math.abs(y1 - pMaxY) <= edgeTol) { edgeSides.top = true; matched = true; if (Math.abs(y1 - pMaxY) < 1.5) anyRightOnBorder = true; }
+        if (!matched) allOnEdge = false;
+      }
+
+      if (allOnEdge && depth >= 3 && panelThick >= depth + 2) {
+        const inset = Math.round((anyRightOnBorder ? rawWidth * 0.5 : rawWidth) * 10) / 10;
+        edgeSteps.push({ front, depth, inset: Math.max(2, inset), sides: edgeSides });
+      } else if (front && !allOnEdge) {
+        cuts.push({ front, width, lines });
+      }
+    }
+    return {
+      cuts: cuts.length ? cuts : null,
+      edgeSteps: edgeSteps.length ? edgeSteps : null,
+    };
+  }
 
   function convertObj(objNode) {
     const type = getVal(objNode, 'Type', 0);
@@ -444,7 +563,7 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
     if (type === 4002 || type === 2004) {
       const thick = type === 4002 ? getVal(objNode, 'Thick', 16) : getVal(objNode, 'Thickness', 16);
       const loops = contourToLoops(parseContourBytes(getVal(objNode, 'Contour', null)));
-      if (loops.length > 0 && thick > 0) {
+      if (loops.length > 0 && Math.abs(thick) > 0.01) {
         out.geom = {
           kind: 'extrude',
           material: registerMaterial(rawMat, colorInt),
@@ -452,6 +571,20 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
           texDir: getVal(objNode, 'TexDir', 0),
           loops,
         };
+        if (type === 2004) {
+          const clipPlanes = parseClipPlanes(objNode);
+          if (clipPlanes) out.geom.clipPlanes = clipPlanes;
+        } else if (type === 4002) {
+          const { cuts, edgeSteps } = parsePanelCuts(objNode, loops, Math.abs(thick));
+          if (cuts) out.geom.cuts = cuts;
+          if (edgeSteps) out.geom.edgeSteps = edgeSteps;
+        }
+        meshCount++;
+      }
+    } else if (type === 3001) {
+      const fastId = getVal(objNode, 'FastID', null);
+      if (fastId != null && furnMeshes[String(fastId)]) {
+        out.geom = { kind: 'furnRef', fastId: String(fastId) };
         meshCount++;
       }
     } else if (type === 2001) {
@@ -471,18 +604,6 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
       if (groups.length > 0) {
         for (const g of groups) g.material = registerMaterial(g.material || rawMat, colorInt);
         out.geom = { kind: 'trimesh', groups };
-        meshCount++;
-      }
-    } else if (type === 8100) {
-      const loops = contourToLoops(parseContourBytes(getVal(objNode, 'Contour', null)));
-      if (loops.length > 0) {
-        out.geom = {
-          kind: 'extrude',
-          material: registerMaterial(rawMat || 'Серый', colorInt),
-          thickness: getVal(objNode, 'Thick', getVal(objNode, 'Thickness', 16)),
-          texDir: 0,
-          loops,
-        };
         meshCount++;
       }
     }
@@ -520,6 +641,7 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
     },
     thumbnail: thumbnailBytes instanceof Uint8Array ? thumbnailBytes : null,
     materials: Array.from(materialsMap.values()),
+    furnMeshes,
     nodes: rootChildren,
   };
 }

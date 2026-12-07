@@ -619,6 +619,7 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
           const edgesGeo = new THREE.EdgesGeometry(geo, 34);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
+          mesh.userData.edgesGeo = edgesGeo;
           edgeLines.push(line);
 
           if (node.geom.cuts && node.geom.cuts.length > 0) {
@@ -652,6 +653,7 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
           const edgesGeo = new THREE.EdgesGeometry(geo, 28);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
+          mesh.userData.edgesGeo = edgesGeo;
           edgeLines.push(line);
         }
       } else if (node.geom.kind === 'trimesh') {
@@ -730,26 +732,276 @@ function centerModelAndShadow() {
   dirLight.shadow.camera.updateProjectionMatrix();
 }
 
-function setCameraView(mode) {
+let camAnim = null; // { startPos, endPos, startTarget, endTarget, elapsed, duration }
+
+function getFitDistance() {
   const maxDim = Math.max(modelSize.x, modelSize.y, modelSize.z, 500);
   const fovRad = (camera.fov * Math.PI) / 180;
-  const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.38;
-
-  controls.target.copy(modelCenter);
-  if (mode === 'front') {
-    camera.position.set(modelCenter.x, modelCenter.y, modelCenter.z + dist);
-  } else if (mode === 'top') {
-    camera.position.set(modelCenter.x, modelCenter.y + dist * 1.25, modelCenter.z + 10);
-  } else {
-    // iso
-    camera.position.set(
-      modelCenter.x + dist * 0.62,
-      modelCenter.y + dist * 0.36,
-      modelCenter.z + dist * 0.85
-    );
-  }
-  controls.update();
+  return (maxDim / (2 * Math.tan(fovRad / 2))) * 1.38;
 }
+
+function animateCameraToDirection(dirVec, instant = false) {
+  const dir = dirVec.clone();
+  if (dir.lengthSq() < 1e-6) dir.set(0.62, 0.36, 0.85);
+  dir.normalize();
+  // Небольшой сдвиг для чистого «Сверху»/«Снизу», чтобы OrbitControls не ловил gimbal lock
+  if (Math.abs(dir.x) < 1e-4 && Math.abs(dir.z) < 1e-4) {
+    dir.z = dir.y > 0 ? 0.002 : -0.002;
+    dir.normalize();
+  }
+  const dist = getFitDistance();
+  const endPos = modelCenter.clone().addScaledVector(dir, dist);
+  if (instant) {
+    camAnim = null;
+    controls.target.copy(modelCenter);
+    camera.position.copy(endPos);
+    controls.update();
+    return;
+  }
+  camAnim = {
+    startPos: camera.position.clone(),
+    endPos,
+    startTarget: controls.target.clone(),
+    endTarget: modelCenter.clone(),
+    elapsed: 0,
+    duration: 0.32,
+  };
+}
+
+function updateCameraAnim(dt) {
+  if (!camAnim) return;
+  camAnim.elapsed += dt;
+  const raw = Math.min(1, camAnim.elapsed / camAnim.duration);
+  const t = 1 - Math.pow(1 - raw, 3); // easeOutCubic
+  camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, t);
+  controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, t);
+  if (raw >= 1) camAnim = null;
+}
+
+controls.addEventListener('start', () => {
+  camAnim = null; // если пользователь начал крутить руками — прерываем автоперелёт
+});
+
+function setCameraView(mode, instant = false) {
+  if (mode === 'front') {
+    animateCameraToDirection(new THREE.Vector3(0, 0, 1), instant);
+  } else if (mode === 'top') {
+    animateCameraToDirection(new THREE.Vector3(0, 1, 0.002), instant);
+  } else {
+    animateCameraToDirection(new THREE.Vector3(0.62, 0.36, 0.85), instant);
+  }
+}
+
+// ===== ВИДОВОЙ 3D-КУБ (VIEWCUBE КАК В AUTOCAD) =====
+let viewCubeRender = null;
+let viewCubeUpdateTheme = null;
+
+function initViewCube() {
+  const canvas = document.getElementById('viewcube-canvas');
+  if (!canvas) return;
+
+  const vcRenderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+  vcRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const getSize = () => (window.innerWidth <= 680 ? 88 : 108);
+  let size = getSize();
+  vcRenderer.setSize(size, size, false);
+
+  const vcScene = new THREE.Scene();
+  const vcCamera = new THREE.PerspectiveCamera(34, 1, 0.1, 20);
+  const vcDist = 3.25;
+
+  // Порядок граней BoxGeometry в Three.js: +X, -X, +Y, -Y, +Z, -Z
+  const faceLabels = ['СПРАВА', 'СЛЕВА', 'СВЕРХУ', 'СНИЗУ', 'СПЕРЕДИ', 'СЗАДИ'];
+
+  function makeFaceTexture(label, dark, highlight) {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = highlight
+      ? (dark ? '#2563eb' : '#3b82f6')
+      : (dark ? '#262c38' : '#f8fafc');
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Аккуратная рамка грани
+    ctx.strokeStyle = highlight
+      ? '#ffffff'
+      : (dark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.22)');
+    ctx.lineWidth = 10;
+    ctx.strokeRect(5, 5, 246, 246);
+
+    // Подпись грани
+    ctx.fillStyle = highlight ? '#ffffff' : (dark ? '#e5e7eb' : '#1f2937');
+    ctx.font = '700 42px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 128, 130);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  let hoveredFaceIdx = -1;
+  const cubeMats = faceLabels.map((lbl) => new THREE.MeshBasicMaterial({ map: makeFaceTexture(lbl, false, false) }));
+  const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+  const cubeMesh = new THREE.Mesh(cubeGeo, cubeMats);
+  vcScene.add(cubeMesh);
+
+  // Полупрозрачный маркер наведения на угол/ребро
+  const hotMarker = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 14, 14),
+    new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.9 })
+  );
+  hotMarker.visible = false;
+  vcScene.add(hotMarker);
+
+  // Короткие цветные оси X/Y/Z у нижнего угла куба (как в CAD)
+  const axesOrigin = new THREE.Vector3(-0.62, -0.62, -0.62);
+  const addAxis = (dir, color) => {
+    const g = new THREE.BufferGeometry().setFromPoints([axesOrigin, axesOrigin.clone().addScaledVector(dir, 0.45)]);
+    vcScene.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color })));
+  };
+  addAxis(new THREE.Vector3(1, 0, 0), 0xef4444); // X
+  addAxis(new THREE.Vector3(0, 1, 0), 0x22c55e); // Y
+  addAxis(new THREE.Vector3(0, 0, 1), 0x3b82f6); // Z
+
+  function refreshFaceTextures(dark, activeFace) {
+    for (let i = 0; i < 6; i++) {
+      cubeMats[i].map?.dispose();
+      cubeMats[i].map = makeFaceTexture(faceLabels[i], dark, i === activeFace);
+      cubeMats[i].needsUpdate = true;
+    }
+  }
+
+  viewCubeUpdateTheme = (dark) => refreshFaceTextures(dark, hoveredFaceIdx);
+
+  const vcRay = new THREE.Raycaster();
+  const vcPtr = new THREE.Vector2();
+
+  function pickCubeTarget(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    vcPtr.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    vcPtr.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    vcRay.setFromCamera(vcPtr, vcCamera);
+    const hits = vcRay.intersectObject(cubeMesh, false);
+    if (!hits.length) return null;
+    const p = hits[0].point;
+    const edgeT = 0.31;
+    const dx = Math.abs(p.x) > edgeT ? Math.sign(p.x) : 0;
+    const dy = Math.abs(p.y) > edgeT ? Math.sign(p.y) : 0;
+    const dz = Math.abs(p.z) > edgeT ? Math.sign(p.z) : 0;
+    const dir = new THREE.Vector3(dx, dy, dz);
+    if (dir.lengthSq() === 0 && hits[0].face) {
+      dir.copy(hits[0].face.normal);
+    }
+    const isCenterFace = Math.abs(dx) + Math.abs(dy) + Math.abs(dz) === 1;
+    const faceIdx = hits[0].face ? Math.floor(hits[0].faceIndex / 2) : -1;
+    return { dir, isCenterFace, faceIdx, snapPoint: new THREE.Vector3(dx * 0.5, dy * 0.5, dz * 0.5) };
+  }
+
+  let dragStart = null;
+  let draggingCube = false;
+  let prevDrag = null;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    canvas.setPointerCapture(e.pointerId);
+    dragStart = { x: e.clientX, y: e.clientY };
+    prevDrag = { x: e.clientX, y: e.clientY };
+    draggingCube = false;
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (dragStart) {
+      const moved = Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y);
+      if (moved > 5) draggingCube = true;
+      if (draggingCube) {
+        camAnim = null;
+        const dx = e.clientX - prevDrag.x;
+        const dy = e.clientY - prevDrag.y;
+        prevDrag = { x: e.clientX, y: e.clientY };
+
+        const offset = camera.position.clone().sub(controls.target);
+        const sph = new THREE.Spherical().setFromVector3(offset);
+        sph.theta -= dx * 0.014;
+        sph.phi = Math.max(0.08, Math.min(Math.PI - 0.08, sph.phi - dy * 0.014));
+        offset.setFromSpherical(sph);
+        camera.position.copy(controls.target).add(offset);
+        controls.update();
+        hotMarker.visible = false;
+        return;
+      }
+    }
+
+    const pick = pickCubeTarget(e.clientX, e.clientY);
+    if (!pick) {
+      if (hoveredFaceIdx !== -1) {
+        hoveredFaceIdx = -1;
+        refreshFaceTextures(isDark, -1);
+      }
+      hotMarker.visible = false;
+      return;
+    }
+
+    if (pick.isCenterFace) {
+      hotMarker.visible = false;
+      if (hoveredFaceIdx !== pick.faceIdx) {
+        hoveredFaceIdx = pick.faceIdx;
+        refreshFaceTextures(isDark, hoveredFaceIdx);
+      }
+    } else {
+      if (hoveredFaceIdx !== -1) {
+        hoveredFaceIdx = -1;
+        refreshFaceTextures(isDark, -1);
+      }
+      hotMarker.position.copy(pick.snapPoint);
+      hotMarker.visible = true;
+    }
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    if (!dragStart) return;
+    const wasDrag = draggingCube;
+    dragStart = null;
+    draggingCube = false;
+    prevDrag = null;
+    if (!wasDrag) {
+      const pick = pickCubeTarget(e.clientX, e.clientY);
+      if (pick) animateCameraToDirection(pick.dir, false);
+    }
+  });
+
+  canvas.addEventListener('pointerleave', () => {
+    if (!dragStart) {
+      if (hoveredFaceIdx !== -1) {
+        hoveredFaceIdx = -1;
+        refreshFaceTextures(isDark, -1);
+      }
+      hotMarker.visible = false;
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    const next = getSize();
+    if (next !== size) {
+      size = next;
+      vcRenderer.setSize(size, size, false);
+    }
+  });
+
+  const tmpDir = new THREE.Vector3();
+  viewCubeRender = () => {
+    tmpDir.subVectors(camera.position, controls.target).normalize();
+    vcCamera.position.copy(tmpDir).multiplyScalar(vcDist);
+    vcCamera.up.copy(camera.up);
+    vcCamera.lookAt(0, 0, 0);
+    vcRenderer.render(vcScene, vcCamera);
+  };
+}
+initViewCube();
 
 // ===== РАЗРЕЗ МОДЕЛИ ПО ОСЯМ X / Y / Z + СПЛОШНАЯ ЗАЛИВКА СРЕЗОВ (STENCIL CAPS) =====
 const clipPlanes = {
@@ -1092,50 +1344,397 @@ function setupClipSliders() {
 }
 setupClipSliders();
 
-// ===== 3D-ЛИНЕЙКА =====
+// ===== МАГНИТНАЯ 3D-ЛИНЕЙКА (ПРИЛИПАНИЕ К УГЛАМ, РЁБРАМ И СРЕЗАМ) =====
 let rulerActive = false;
-let rulerPts = [];
+let rulerStartPt = null;
+let lastSnap = null; // { point: Vector3, kind: 'vertex'|'mid'|'edge'|'face', screenX, screenY }
+let shiftPressed = false;
+let orthoLocked = false; // кнопка «По осям» для телефона, планшета и ПК
+const rulerMeasurements = []; // [{ a, b, group, labelEl }]
+
 const rulerGroup = new THREE.Group();
 scene.add(rulerGroup);
 
-function clearRuler() {
-  rulerPts = [];
-  while (rulerGroup.children.length) {
-    const ch = rulerGroup.children.pop();
-    ch.geometry?.dispose();
-    ch.material?.dispose();
-  }
+// Оверлей для 2D-меток размеров, магнитного прицела и HUD-панели линейки
+const rulerOverlay = document.createElement('div');
+rulerOverlay.id = 'ruler-overlay';
+document.body.appendChild(rulerOverlay);
+
+const snapMarkerEl = document.createElement('div');
+snapMarkerEl.className = 'snap-marker';
+rulerOverlay.appendChild(snapMarkerEl);
+
+const liveLabelEl = document.createElement('div');
+liveLabelEl.className = 'ruler-label live';
+liveLabelEl.style.display = 'none';
+rulerOverlay.appendChild(liveLabelEl);
+
+const rulerHud = document.createElement('div');
+rulerHud.className = 'ruler-hud hidden';
+rulerHud.innerHTML =
+  '<span id="ruler-hud-text">Линейка: наведите на угол или ребро</span>' +
+  '<button id="ruler-ortho-btn" class="ruler-hud-btn" type="button" title="Строго по осям X, Y или Z (как Shift)">По осям</button>' +
+  '<button id="ruler-clear-btn" class="ruler-hud-btn" type="button">Очистить</button>';
+document.body.appendChild(rulerHud);
+const rulerHudText = document.getElementById('ruler-hud-text');
+const rulerOrthoBtn = document.getElementById('ruler-ortho-btn');
+
+function updateOrthoBtnUI() {
+  rulerOrthoBtn.classList.toggle('active', orthoLocked || shiftPressed);
 }
 
-function addRulerPoint(pt) {
-  const dot = new THREE.Mesh(
-    new THREE.SphereGeometry(Math.max(modelSize.length() * 0.0045, 8), 16, 16),
-    new THREE.MeshBasicMaterial({ color: 0xef4444 })
-  );
-  dot.position.copy(pt);
-  rulerGroup.add(dot);
-  rulerPts.push(pt.clone());
+rulerOrthoBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  orthoLocked = !orthoLocked;
+  updateOrthoBtnUI();
+  if (rulerStartPt && lastSnap) {
+    updateLivePreview(applyOrthoIfShift(lastSnap.point));
+  }
+});
 
-  if (rulerPts.length === 2) {
-    const [a, b] = rulerPts;
-    const lineGeo = new THREE.BufferGeometry().setFromPoints([a, b]);
-    const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xef4444 }));
-    rulerGroup.add(line);
+// Живая 3D-линия превью (rubber band) и точка старта
+const previewLineMat = new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false });
+const previewLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const previewLine = new THREE.Line(previewLineGeo, previewLineMat);
+previewLine.renderOrder = 999;
+previewLine.visible = false;
+scene.add(previewLine);
 
-    const distMm = Math.round(a.distanceTo(b));
-    const dx = Math.round(Math.abs(b.x - a.x));
-    const dy = Math.round(Math.abs(b.y - a.y));
-    const dz = Math.round(Math.abs(b.z - a.z));
-    showBanner(`Расстояние: ${distMm} мм  (ΔX: ${dx}, ΔY: ${dy}, ΔZ: ${dz})`, 8000);
+const previewDotMat = new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false });
+const previewStartDot = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 14), previewDotMat);
+previewStartDot.renderOrder = 1000;
+previewStartDot.visible = false;
+scene.add(previewStartDot);
+
+function dotRadiusForScene() {
+  return Math.max(modelSize.length() * 0.0032, 5);
+}
+
+function projectToScreen(vec3) {
+  const v = vec3.clone().project(camera);
+  if (v.z > 1) return null; // позади камеры
+  const rect = renderer.domElement.getBoundingClientRect();
+  return {
+    x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+    y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+  };
+}
+
+function isPointClippedOut(pt) {
+  for (const pl of renderer.clippingPlanes) {
+    if (pl.distanceToPoint(pt) < -0.5) return true;
+  }
+  return false;
+}
+
+function updateLivePreview(endPt) {
+  if (!rulerStartPt || !endPt) {
+    previewLine.visible = false;
+    liveLabelEl.style.display = 'none';
+    return;
+  }
+  const pos = previewLine.geometry.attributes.position;
+  pos.setXYZ(0, rulerStartPt.x, rulerStartPt.y, rulerStartPt.z);
+  pos.setXYZ(1, endPt.x, endPt.y, endPt.z);
+  pos.needsUpdate = true;
+  previewLine.geometry.computeBoundingSphere();
+  previewLine.visible = true;
+
+  const distMm = Math.round(rulerStartPt.distanceTo(endPt));
+  const mid = new THREE.Vector3().addVectors(rulerStartPt, endPt).multiplyScalar(0.5);
+  const scr = projectToScreen(mid);
+  if (scr) {
+    liveLabelEl.textContent = `${distMm} мм`;
+    liveLabelEl.style.left = `${scr.x}px`;
+    liveLabelEl.style.top = `${scr.y - 16}px`;
+    liveLabelEl.style.display = 'block';
   } else {
-    showBanner('Выберите вторую точку на модели…', 0);
+    liveLabelEl.style.display = 'none';
   }
 }
 
-// ===== КЛИКИ ПО МОДЕЛИ (АНИМАЦИЯ + ЛИНЕЙКА) =====
+function updateRulerLabelsPositions() {
+  for (const m of rulerMeasurements) {
+    const mid = new THREE.Vector3().addVectors(m.a, m.b).multiplyScalar(0.5);
+    const scr = projectToScreen(mid);
+    if (scr) {
+      m.labelEl.style.left = `${scr.x}px`;
+      m.labelEl.style.top = `${scr.y - 14}px`;
+      m.labelEl.style.display = 'block';
+    } else {
+      m.labelEl.style.display = 'none';
+    }
+  }
+  if (rulerActive && rulerStartPt && lastSnap) {
+    updateLivePreview(applyOrthoIfShift(lastSnap.point));
+  }
+}
+
+function clearRuler() {
+  rulerStartPt = null;
+  previewLine.visible = false;
+  previewStartDot.visible = false;
+  liveLabelEl.style.display = 'none';
+  for (const m of rulerMeasurements) {
+    rulerGroup.remove(m.group);
+    m.group.traverse((o) => {
+      o.geometry?.dispose();
+      o.material?.dispose();
+    });
+    m.labelEl.remove();
+  }
+  rulerMeasurements.length = 0;
+  if (rulerActive) {
+    rulerHudText.textContent = 'Линейка: кликните по 1-й точке (магнит к углам и рёбрам)';
+  }
+}
+
+document.getElementById('ruler-clear-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  clearRuler();
+});
+
+const _upY = new THREE.Vector3(0, 1, 0);
+
+function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
+  const headRad = headLen * 0.15; // тонкая острая чертёжная стрелочка (1:6.6)
+  const coneGeo = new THREE.ConeGeometry(headRad, headLen, 10);
+  const coneMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+  const cone = new THREE.Mesh(coneGeo, coneMat);
+  cone.quaternion.setFromUnitVectors(_upY, dirOut);
+  // Остриё конуса упирается точно в tipPoint
+  cone.position.copy(tipPoint).addScaledVector(dirOut, -headLen * 0.5);
+  cone.renderOrder = renderOrder;
+  return cone;
+}
+
+function addFixedMeasurement(a, b) {
+  const grp = new THREE.Group();
+  const len = a.distanceTo(b);
+  const colorHex = 0xef4444;
+
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([a, b]);
+  const lineMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
+  const line = new THREE.Line(lineGeo, lineMat);
+  line.renderOrder = 994;
+  grp.add(line);
+
+  if (len > 1) {
+    const dirAtoB = new THREE.Vector3().subVectors(b, a).normalize();
+    const dirBtoA = dirAtoB.clone().negate();
+    const headLen = Math.min(len * 0.32, Math.max(modelSize.length() * 0.011, 20));
+    grp.add(createThinArrowTip(a, dirBtoA, headLen, colorHex, 995));
+    grp.add(createThinArrowTip(b, dirAtoB, headLen, colorHex, 995));
+  }
+
+  rulerGroup.add(grp);
+
+  const distMm = Math.round(len);
+  const dx = Math.round(Math.abs(b.x - a.x));
+  const dy = Math.round(Math.abs(b.y - a.y));
+  const dz = Math.round(Math.abs(b.z - a.z));
+
+  const labelEl = document.createElement('div');
+  labelEl.className = 'ruler-label';
+  labelEl.textContent = `${distMm} мм`;
+  rulerOverlay.appendChild(labelEl);
+
+  rulerMeasurements.push({ a: a.clone(), b: b.clone(), group: grp, labelEl });
+  rulerHudText.textContent = `Замер: ${distMm} мм  (ΔX: ${dx}, ΔY: ${dy}, ΔZ: ${dz})`;
+  updateRulerLabelsPositions();
+}
+
+function applyOrthoIfShift(pt) {
+  if ((!shiftPressed && !orthoLocked) || !rulerStartPt) return pt;
+  const dx = Math.abs(pt.x - rulerStartPt.x);
+  const dy = Math.abs(pt.y - rulerStartPt.y);
+  const dz = Math.abs(pt.z - rulerStartPt.z);
+  const out = rulerStartPt.clone();
+  if (dx >= dy && dx >= dz) out.x = pt.x;
+  else if (dy >= dx && dy >= dz) out.y = pt.y;
+  else out.z = pt.z;
+  return out;
+}
+
+const _snapA = new THREE.Vector3();
+const _snapB = new THREE.Vector3();
+const _snapMid = new THREE.Vector3();
+const _snapSeg = new THREE.Line3();
+const _snapClosest = new THREE.Vector3();
+
+function findMagneticSnap(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+
+  const visibleMeshes = allMeshes.filter((m) => {
+    let cur = m;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  });
+
+  const hits = raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
+  const topHit = hits[0] || null;
+
+  let bestVertex = null;
+  let bestVertexDist = 18; // px
+  let bestMid = null;
+  let bestMidDist = 13; // px
+  let bestEdge = null;
+  let bestEdgeDist = 11; // px
+
+  const checkSegment = (pA, pB, matWorld) => {
+    if (matWorld) {
+      _snapA.copy(pA).applyMatrix4(matWorld);
+      _snapB.copy(pB).applyMatrix4(matWorld);
+    } else {
+      _snapA.copy(pA);
+      _snapB.copy(pB);
+    }
+    if (isPointClippedOut(_snapA) && isPointClippedOut(_snapB)) return;
+
+    // 1. Вершины (углы)
+    for (const pt of [_snapA, _snapB]) {
+      if (isPointClippedOut(pt)) continue;
+      const scr = projectToScreen(pt);
+      if (!scr) continue;
+      const d = Math.hypot(scr.x - clientX, scr.y - clientY);
+      if (d < bestVertexDist) {
+        bestVertexDist = d;
+        bestVertex = { point: pt.clone(), kind: 'vertex', screenX: scr.x, screenY: scr.y };
+      }
+    }
+
+    // 2. Середина ребра
+    _snapMid.addVectors(_snapA, _snapB).multiplyScalar(0.5);
+    if (!isPointClippedOut(_snapMid)) {
+      const scrM = projectToScreen(_snapMid);
+      if (scrM) {
+        const dM = Math.hypot(scrM.x - clientX, scrM.y - clientY);
+        if (dM < bestMidDist) {
+          bestMidDist = dM;
+          bestMid = { point: _snapMid.clone(), kind: 'mid', screenX: scrM.x, screenY: scrM.y };
+        }
+      }
+    }
+
+    // 3. Ближайшая точка на ребре (если есть точка пересечения с гранью)
+    if (topHit) {
+      _snapSeg.set(_snapA, _snapB);
+      _snapSeg.closestPointToPoint(topHit.point, true, _snapClosest);
+      if (!isPointClippedOut(_snapClosest)) {
+        const scrE = projectToScreen(_snapClosest);
+        if (scrE) {
+          const dE = Math.hypot(scrE.x - clientX, scrE.y - clientY);
+          if (dE < bestEdgeDist) {
+            bestEdgeDist = dE;
+            bestEdge = { point: _snapClosest.clone(), kind: 'edge', screenX: scrE.x, screenY: scrE.y };
+          }
+        }
+      }
+    }
+  };
+
+  // Проверяем реальные рёбра (EdgesGeometry) у 2 ближайших попавших под луч деталей
+  const candidateMeshes = new Set();
+  for (let i = 0; i < Math.min(hits.length, 3); i++) {
+    candidateMeshes.add(hits[i].object);
+  }
+  for (const mesh of candidateMeshes) {
+    const eGeo = mesh.userData.edgesGeo;
+    if (!eGeo) continue;
+    mesh.updateWorldMatrix(true, false);
+    const pos = eGeo.attributes.position;
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i += 2) {
+      pA.fromBufferAttribute(pos, i);
+      pB.fromBufferAttribute(pos, i + 1);
+      checkSegment(pA, pB, mesh.matrixWorld);
+    }
+  }
+
+  // Также прилипаем к контурам активного разреза (чтобы удобно измерять прямо в разрезе!)
+  for (const key of clipKeys) {
+    const st = stencilCapState[key];
+    if (!st || !st.outlineMesh || !st.outlineMesh.visible) continue;
+    const pos = st.outlineMesh.geometry.attributes.position;
+    if (!pos) continue;
+    const pA = new THREE.Vector3();
+    const pB = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i += 2) {
+      pA.fromBufferAttribute(pos, i);
+      pB.fromBufferAttribute(pos, i + 1);
+      checkSegment(pA, pB, null);
+    }
+  }
+
+  if (bestVertex) return bestVertex;
+  if (bestMid) return bestMid;
+  if (bestEdge) return bestEdge;
+  if (topHit) {
+    const scr = projectToScreen(topHit.point);
+    if (scr) return { point: topHit.point.clone(), kind: 'face', screenX: scr.x, screenY: scr.y };
+  }
+  return null;
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Shift') {
+    shiftPressed = true;
+    updateOrthoBtnUI();
+  }
+  if (e.key === 'Escape' && rulerActive) {
+    if (rulerStartPt) {
+      rulerStartPt = null;
+      previewLine.visible = false;
+      previewStartDot.visible = false;
+      liveLabelEl.style.display = 'none';
+      rulerHudText.textContent = 'Линейка: кликните по 1-й точке (магнит к углам и рёбрам)';
+    } else {
+      btnRuler.click();
+    }
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Shift') {
+    shiftPressed = false;
+    updateOrthoBtnUI();
+  }
+});
+
+// ===== КЛИКИ И НАВЕДЕНИЕ ПО МОДЕЛИ (АНИМАЦИЯ + МАГНИТНАЯ ЛИНЕЙКА) =====
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let downPos = null;
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!rulerActive) {
+    snapMarkerEl.style.display = 'none';
+    return;
+  }
+  const snap = findMagneticSnap(e.clientX, e.clientY);
+  lastSnap = snap;
+  if (!snap) {
+    snapMarkerEl.style.display = 'none';
+    return;
+  }
+  const pt = applyOrthoIfShift(snap.point);
+  const scr = pt === snap.point ? { x: snap.screenX, y: snap.screenY } : projectToScreen(pt);
+  if (scr) {
+    snapMarkerEl.className = `snap-marker kind-${snap.kind}`;
+    snapMarkerEl.style.left = `${scr.x}px`;
+    snapMarkerEl.style.top = `${scr.y}px`;
+    snapMarkerEl.style.display = 'block';
+  }
+  if (rulerStartPt) {
+    updateLivePreview(pt);
+  }
+});
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   downPos = { x: e.clientX, y: e.clientY };
@@ -1146,6 +1745,28 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
   downPos = null;
   if (moved > 6) return; // это было вращение, не клик
+
+  if (rulerActive) {
+    const snap = findMagneticSnap(e.clientX, e.clientY);
+    if (!snap) return;
+    const pt = applyOrthoIfShift(snap.point);
+    const kindNames = { vertex: 'угол', mid: 'середина ребра', edge: 'ребро', face: 'поверхность' };
+    if (!rulerStartPt) {
+      rulerStartPt = pt.clone();
+      const r = dotRadiusForScene();
+      previewStartDot.scale.set(r, r, r);
+      previewStartDot.position.copy(rulerStartPt);
+      previewStartDot.visible = true;
+      rulerHudText.textContent = `Точка 1 (${kindNames[snap.kind]}) • Выберите 2-ю точку (Shift — строго по оси)`;
+    } else {
+      addFixedMeasurement(rulerStartPt, pt);
+      rulerStartPt = null;
+      previewLine.visible = false;
+      previewStartDot.visible = false;
+      liveLabelEl.style.display = 'none';
+    }
+    return;
+  }
 
   const rect = renderer.domElement.getBoundingClientRect();
   pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1160,14 +1781,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     }
     return true;
   });
-  const hits = raycaster.intersectObjects(visibleMeshes, false);
+  const hits = raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
   if (hits.length === 0) return;
-
-  if (rulerActive) {
-    if (rulerPts.length >= 2) clearRuler();
-    addRulerPoint(hits[0].point);
-    return;
-  }
 
   // Клик по анимированной дверце или ящику
   const animRec = hits[0].object.userData.animRecord;
@@ -1316,11 +1931,16 @@ const btnRuler = document.getElementById('btn-ruler');
 btnRuler.addEventListener('click', () => {
   rulerActive = !rulerActive;
   btnRuler.classList.toggle('active', rulerActive);
-  clearRuler();
+  rulerHud.classList.toggle('hidden', !rulerActive);
   if (rulerActive) {
-    showBanner('Режим линейки: кликните по двум точкам на модели', 0);
-  } else {
     statusBanner.classList.add('hidden');
+    rulerHudText.textContent = 'Магнитная линейка: наведите на угол (зелёный) или ребро (жёлтый)';
+  } else {
+    snapMarkerEl.style.display = 'none';
+    rulerStartPt = null;
+    previewLine.visible = false;
+    previewStartDot.visible = false;
+    liveLabelEl.style.display = 'none';
   }
 });
 
@@ -1330,6 +1950,7 @@ document.getElementById('btn-theme').addEventListener('click', () => {
   document.body.classList.toggle('dark-theme', isDark);
   edgeMaterial.color.set(isDark ? 0xffffff : 0x1f2937);
   edgeMaterial.opacity = isDark ? 0.16 : 0.22;
+  if (viewCubeUpdateTheme) viewCubeUpdateTheme(isDark);
 });
 
 document.getElementById('btn-shot').addEventListener('click', () => {
@@ -1343,13 +1964,16 @@ document.getElementById('btn-shot').addEventListener('click', () => {
 
 const sidePanel = document.getElementById('side-panel');
 const btnPanel = document.getElementById('btn-panel');
+const viewCubeWrap = document.getElementById('viewcube-wrap');
 btnPanel.addEventListener('click', () => {
-  const open = sidePanel.classList.toggle('hidden');
-  btnPanel.classList.toggle('active', !open);
+  const isClosed = sidePanel.classList.toggle('hidden');
+  btnPanel.classList.toggle('active', !isClosed);
+  if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', !isClosed);
 });
 document.getElementById('btn-close-panel').addEventListener('click', () => {
   sidePanel.classList.add('hidden');
   btnPanel.classList.remove('active');
+  if (viewCubeWrap) viewCubeWrap.classList.remove('shifted');
 });
 
 document.querySelectorAll('.panel-tab').forEach((tab) => {
@@ -1418,7 +2042,7 @@ async function init() {
     const topGroups = buildSceneTree(sceneData.nodes || [], currentMatMap, sceneData.furnMeshes || {});
     centerModelAndShadow();
     if (window.__updateClipBounds) window.__updateClipBounds();
-    setCameraView('iso');
+    setCameraView('iso', true);
     populateSidePanel(topGroups, currentMatMap);
 
     if (animatedItems.length > 0) {
@@ -1437,9 +2061,14 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+  updateCameraAnim(dt);
   updateAnimations(dt);
   controls.update();
   renderer.render(scene, camera);
+  if (viewCubeRender) viewCubeRender();
+  if (rulerMeasurements.length > 0 || (rulerActive && rulerStartPt)) {
+    updateRulerLabelsPositions();
+  }
 }
 
 init();

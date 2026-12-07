@@ -202,6 +202,10 @@ function buildStaticModelHtml(meta) {
     <div id="loader-text" style="font-weight:600;color:#374151">Загрузка 3D-модели…</div>
   </div>
   <div id="canvas-wrap"></div>
+  <div id="viewcube-wrap" class="viewcube-wrap" title="Кликните по грани или углу куба (или перетащите для вращения)">
+    <button id="btn-fit" class="viewcube-home" type="button" title="Вписать в экран (3D изометрия)">⌂</button>
+    <canvas id="viewcube-canvas"></canvas>
+  </div>
   <header class="topbar">
     <div class="brand-card">
       <div class="brand-dot" id="brand-initials">3D</div>
@@ -250,11 +254,6 @@ function buildStaticModelHtml(meta) {
     <div class="panel-body" id="panel-materials" style="display:none"></div>
   </aside>
   <nav class="dock">
-    <button class="dock-btn" id="btn-fit" title="Вписать в экран">Вписать</button>
-    <button class="dock-btn" data-view="front" title="Вид спереди">Спереди</button>
-    <button class="dock-btn" data-view="iso" title="Изометрия">3D</button>
-    <button class="dock-btn" data-view="top" title="Вид сверху">Сверху</button>
-    <div class="dock-sep"></div>
     <button class="dock-btn" id="btn-anim" style="display:none" title="Открыть / закрыть дверцы и ящики">Открыть</button>
     <button class="dock-btn" id="btn-edges" title="Показать / скрыть контуры деталей">Контуры</button>
     <button class="dock-btn" id="btn-clip" title="Разрез модели по осям X, Y, Z">Разрез</button>

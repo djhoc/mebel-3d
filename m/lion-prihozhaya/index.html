@@ -8,7 +8,7 @@
   <meta property="og:description" content="Интерактивный 3D-просмотр проекта «Лион Прихожая»" />
   <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/lion-prihozhaya/thumb.png" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css?v=1796586530345" />
+  <link rel="stylesheet" href="../../css/style.css?v=1796668455025" />
   <script type="importmap">
     {
       "imports": {
@@ -25,6 +25,12 @@
   </div>
 
   <div id="canvas-wrap"></div>
+
+  <!-- Видовой 3D-куб (ViewCube как в AutoCAD) -->
+  <div id="viewcube-wrap" class="viewcube-wrap" title="Кликните по грани или углу куба (или перетащите для вращения)">
+    <button id="btn-fit" class="viewcube-home" type="button" title="Вписать в экран (3D изометрия)">⌂</button>
+    <canvas id="viewcube-canvas"></canvas>
+  </div>
 
   <!-- Верхняя панель -->
   <header class="topbar">
@@ -111,11 +117,6 @@
 
   <!-- Нижняя панель инструментов -->
   <nav class="dock">
-    <button class="dock-btn" id="btn-fit" title="Вписать в экран">Вписать</button>
-    <button class="dock-btn" data-view="front" title="Вид спереди">Спереди</button>
-    <button class="dock-btn" data-view="iso" title="Изометрия">3D</button>
-    <button class="dock-btn" data-view="top" title="Вид сверху">Сверху</button>
-    <div class="dock-sep"></div>
     <button class="dock-btn" id="btn-anim" style="display:none" title="Открыть / закрыть дверцы и ящики">Открыть</button>
     <button class="dock-btn" id="btn-edges" title="Показать / скрыть контуры деталей">Контуры</button>
     <button class="dock-btn" id="btn-clip" title="Разрез модели по осям X, Y, Z">Разрез</button>
@@ -126,6 +127,6 @@
     <button class="dock-btn" id="btn-shot" title="Сохранить скриншот">Фото</button>
   </nav>
 
-  <script type="module" src="../../js/viewer.js?v=1796586530345"></script>
+  <script type="module" src="../../js/viewer.js?v=1796668455025"></script>
 </body>
 </html>

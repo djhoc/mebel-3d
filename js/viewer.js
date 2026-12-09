@@ -33,9 +33,13 @@ wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 let isDark = false;
-const LIGHT_BG = new THREE.Color('#eef1f6');
-const DARK_BG = new THREE.Color('#181c24');
-scene.background = LIGHT_BG;
+const BG_PRESETS = {
+  white: { color: new THREE.Color('#f8fafc'), dark: false },
+  gray: { color: new THREE.Color('#e3e7ee'), dark: false },
+  blue: { color: new THREE.Color('#d9e8f7'), dark: false },
+  dark: { color: new THREE.Color('#181c24'), dark: true },
+};
+scene.background = BG_PRESETS.gray.color;
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -48,9 +52,9 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.maxDistance = 20000;
-controls.minDistance = 150;
+controls.minDistance = 120;
 
-// Освещение
+// Освещение (3 пресета + яркость)
 const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcfd6e2, 0.75);
 scene.add(hemiLight);
 
@@ -64,6 +68,26 @@ scene.add(dirLight);
 const fillLight = new THREE.DirectionalLight(0xdce8ff, 0.45);
 fillLight.position.set(-2800, 1800, -2200);
 scene.add(fillLight);
+
+function applyLightPreset(name) {
+  if (name === 'soft') {
+    hemiLight.intensity = 1.1;
+    dirLight.intensity = 0.65;
+    fillLight.intensity = 0.6;
+    scene.environmentIntensity = 0.68;
+  } else if (name === 'contrast') {
+    hemiLight.intensity = 0.42;
+    dirLight.intensity = 1.65;
+    fillLight.intensity = 0.22;
+    scene.environmentIntensity = 0.38;
+  } else {
+    // studio
+    hemiLight.intensity = 0.75;
+    dirLight.intensity = 1.15;
+    fillLight.intensity = 0.45;
+    scene.environmentIntensity = 0.55;
+  }
+}
 
 // Пол для мягких теней
 const shadowPlane = new THREE.Mesh(
@@ -103,13 +127,11 @@ function buildExtrudeGeometry(loops, thickness, clipPlanes) {
   if (absThick < 0.01) return null;
   const isNeg = thickness < 0;
 
-  // Сортируем петли по убыванию абсолютной площади
   const items = loops
     .filter((l) => l.length >= 3)
     .map((pts) => ({ pts, area: Math.abs(polygonSignedArea(pts)), holes: [] }))
     .filter((it) => it.area > 1e-2)
     .sort((a, b) => b.area - a.area);
-
   if (items.length === 0) return null;
 
   const shapesData = [];
@@ -121,11 +143,8 @@ function buildExtrudeGeometry(loops, thickness, clipPlanes) {
         break;
       }
     }
-    if (parent) {
-      parent.holes.push(item.pts);
-    } else {
-      shapesData.push(item);
-    }
+    if (parent) parent.holes.push(item.pts);
+    else shapesData.push(item);
   }
 
   const shapes = shapesData.map((sd) => {
@@ -141,29 +160,17 @@ function buildExtrudeGeometry(loops, thickness, clipPlanes) {
     return shape;
   });
 
-  const geo = new THREE.ExtrudeGeometry(shapes, {
-    depth: absThick,
-    bevelEnabled: false,
-    curveSegments: 12,
-  });
+  const geo = new THREE.ExtrudeGeometry(shapes, { depth: absThick, bevelEnabled: false, curveSegments: 12 });
+  if (isNeg) geo.translate(0, 0, thickness);
 
-  // Если толщина отрицательная (например, рассеиватель подсветки -594 мм), сдвигаем по Z в [thickness, 0]
-  if (isNeg) {
-    geo.translate(0, 0, thickness);
-  }
-
-  // Применяем плоскости отсечения БАЗИСа (ClipPlanes: nx*x + ny*y + nz*z + d >= 0)
   if (clipPlanes && clipPlanes.length > 0) {
     const pos = geo.attributes.position;
     const zLo = isNeg ? thickness : 0;
     const zHi = isNeg ? 0 : thickness;
     const midZ = (zLo + zHi) * 0.5;
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const y = pos.getY(i);
-      const z = pos.getZ(i);
-      let zMin = zLo;
-      let zMax = zHi;
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      let zMin = zLo, zMax = zHi;
       for (const [nx, ny, nz, d] of clipPlanes) {
         if (nz > 1e-5) {
           const bound = -(nx * x + ny * y + d) / nz;
@@ -175,51 +182,38 @@ function buildExtrudeGeometry(loops, thickness, clipPlanes) {
       }
       if (zMin > zMax) {
         const avg = (zMin + zMax) * 0.5;
-        zMin = avg;
-        zMax = avg;
+        zMin = avg; zMax = avg;
       }
       pos.setZ(i, z < midZ ? zMin : zMax);
     }
     pos.needsUpdate = true;
   }
 
-  // Масштабируем UV в метры (1000 мм = 1 повтор текстуры)
   const uv = geo.attributes.uv;
   if (uv) {
-    for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) / 1000, uv.getY(i) / 1000);
-    }
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 1000, uv.getY(i) / 1000);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
-/**
- * Строит монолитную 3D-панель с плавной радиусной фрезеровкой (галтелью) по краям
- * (например, филёнка двери с R=7 или фигурная полка с выборкой снизу).
- */
 function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
   const step = edgeSteps[0];
   const absThick = Math.abs(thickness);
   const d = Math.min(Math.max(step.depth, 2), absThick - 1.5);
   const inset = Math.min(Math.max(step.inset, 2), 45);
 
-  // Берём внешний контур (наибольшая по площади петля)
   const sorted = loops
     .filter((l) => l.length >= 3)
     .map((pts) => ({ pts, area: polygonSignedArea(pts) }))
     .sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
   if (!sorted.length) return buildExtrudeGeometry(loops, thickness);
 
-  // Приводим обход контура к CCW (положительная площадь), чтобы нормали смотрели наружу
   const outer = sorted[0].area < 0 ? sorted[0].pts.slice().reverse() : sorted[0].pts.slice();
-
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [x, y] of outer) {
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
 
   const shrinkRing = (delta, zVal) =>
@@ -229,47 +223,33 @@ function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
       zVal,
     ]);
 
-  // Строим упорядоченные по Z сечения (кольца) от z=0 до z=absThick
   const segs = 6;
   const rings = [];
   if (!step.front) {
-    // Радиусная выборка снизу (z = 0..d): внизу отступ = inset, на высоте d отступ = 0
     for (let i = 0; i <= segs; i++) {
-      const t = (i / segs) * (Math.PI / 2); // 0 -> pi/2
-      const z = d * Math.sin(t);
-      const delta = inset * Math.cos(t); // плавная вогнутая/выпуклая дуга радиуса
-      rings.push(shrinkRing(delta, z));
+      const t = (i / segs) * (Math.PI / 2);
+      rings.push(shrinkRing(inset * Math.cos(t), d * Math.sin(t)));
     }
     rings.push(shrinkRing(0, absThick));
   } else {
-    // Вогнутая радиусная выборка спереди (z = (absThick - d)..absThick), центр дуги на ребре (0, absThick)
     rings.push(shrinkRing(0, 0));
     for (let i = 0; i <= segs; i++) {
       const t = (i / segs) * (Math.PI / 2);
-      const z = absThick - d * Math.cos(t);
-      const delta = inset * Math.sin(t);
-      rings.push(shrinkRing(delta, z));
+      rings.push(shrinkRing(inset * Math.sin(t), absThick - d * Math.cos(t)));
     }
   }
 
   const n = outer.length;
   const positions = [];
-  const pushTri = (a, b, c) => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-
-  // Боковые грани между кольцами
+  const pushTri = (a, b, c) => positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
   for (let r = 0; r < rings.length - 1; r++) {
-    const r0 = rings[r];
-    const r1 = rings[r + 1];
     for (let j = 0; j < n; j++) {
-      const jNext = (j + 1) % n;
-      pushTri(r0[j], r0[jNext], r1[jNext]);
-      pushTri(r0[j], r1[jNext], r1[j]);
+      const jn = (j + 1) % n;
+      pushTri(rings[r][j], rings[r][jn], rings[r + 1][jn]);
+      pushTri(rings[r][j], rings[r + 1][jn], rings[r + 1][j]);
     }
   }
 
-  // Нижняя и верхняя крышки
   const botRing = rings[0];
   const topRing = rings[rings.length - 1];
   const botTris = THREE.ShapeUtils.triangulateShape(botRing.map(([x, y]) => new THREE.Vector2(x, y)), []);
@@ -285,50 +265,32 @@ function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
 
 function buildSweepGeometry(profilePts, pathPts) {
   if (!profilePts || profilePts.length < 3 || !pathPts || pathPts.length < 2) return null;
-  // Приводим профиль к единому обходу для корректного Stencil-среза
   const prof = polygonSignedArea(profilePts) < 0 ? profilePts.slice().reverse() : profilePts;
-
-  // Убираем совпадающие подряд точки траектории
   const pts = [pathPts[0]];
   for (let i = 1; i < pathPts.length; i++) {
     const prev = pts[pts.length - 1];
-    if (Math.hypot(pathPts[i][0] - prev[0], pathPts[i][1] - prev[1]) > 0.1) {
-      pts.push(pathPts[i]);
-    }
+    if (Math.hypot(pathPts[i][0] - prev[0], pathPts[i][1] - prev[1]) > 0.1) pts.push(pathPts[i]);
   }
   if (pts.length < 2) return null;
 
-  // На каждом узле траектории вычисляем вектор-митер в плоскости XY:
-  // ось X профиля идёт по левой нормали (-ty, tx), ось Y профиля идёт вверх по +Z
   const segDirs = [];
   for (let i = 0; i < pts.length - 1; i++) {
-    const dx = pts[i + 1][0] - pts[i][0];
-    const dy = pts[i + 1][1] - pts[i][1];
+    const dx = pts[i + 1][0] - pts[i][0], dy = pts[i + 1][1] - pts[i][1];
     const len = Math.hypot(dx, dy) || 1;
     segDirs.push([dx / len, dy / len]);
   }
-
   const miterDirs = [];
   for (let i = 0; i < pts.length; i++) {
-    if (i === 0) {
-      const [tx, ty] = segDirs[0];
-      miterDirs.push([-ty, tx]);
-    } else if (i === pts.length - 1) {
-      const [tx, ty] = segDirs[segDirs.length - 1];
-      miterDirs.push([-ty, tx]);
-    } else {
-      const [t1x, t1y] = segDirs[i - 1];
-      const [t2x, t2y] = segDirs[i];
-      const n1x = -t1y, n1y = t1x;
-      const n2x = -t2y, n2y = t2x;
-      let mx = n1x + n2x;
-      let my = n1y + n2y;
+    if (i === 0) miterDirs.push([-segDirs[0][1], segDirs[0][0]]);
+    else if (i === pts.length - 1) miterDirs.push([-segDirs[segDirs.length - 1][1], segDirs[segDirs.length - 1][0]]);
+    else {
+      const [t1x, t1y] = segDirs[i - 1], [t2x, t2y] = segDirs[i];
+      const n1x = -t1y, n1y = t1x, n2x = -t2y, n2y = t2x;
+      let mx = n1x + n2x, my = n1y + n2y;
       const mLen = Math.hypot(mx, my);
-      if (mLen < 1e-4) {
-        miterDirs.push([n1x, n1y]);
-      } else {
-        mx /= mLen;
-        my /= mLen;
+      if (mLen < 1e-4) miterDirs.push([n1x, n1y]);
+      else {
+        mx /= mLen; my /= mLen;
         const dot = mx * n1x + my * n1y;
         const scale = Math.min(3.0, Math.abs(dot) > 0.15 ? 1 / dot : 1);
         miterDirs.push([mx * scale, my * scale]);
@@ -336,7 +298,6 @@ function buildSweepGeometry(profilePts, pathPts) {
     }
   }
 
-  // Вычисляем кольца 3D-вершин на каждом узле траектории
   const nProf = prof.length;
   const rings = pts.map(([px, py], idx) => {
     const [mx, my] = miterDirs[idx];
@@ -344,31 +305,19 @@ function buildSweepGeometry(profilePts, pathPts) {
   });
 
   const positions = [];
-  const pushTri = (a, b, c) => {
-    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-  };
-
-  // Боковые грани вдоль сегментов траектории
+  const pushTri = (a, b, c) => positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
   for (let s = 0; s < rings.length - 1; s++) {
-    const r0 = rings[s];
-    const r1 = rings[s + 1];
     for (let j = 0; j < nProf; j++) {
-      const jNext = (j + 1) % nProf;
-      pushTri(r0[j], r1[j], r1[jNext]);
-      pushTri(r0[j], r1[jNext], r0[jNext]);
+      const jn = (j + 1) % nProf;
+      pushTri(rings[s][j], rings[s + 1][j], rings[s + 1][jn]);
+      pushTri(rings[s][j], rings[s + 1][jn], rings[s][jn]);
     }
   }
-
-  // Торцевые крышки в начале и конце траектории
-  const profVecs = prof.map(([u, v]) => new THREE.Vector2(u, v));
-  const capTris = THREE.ShapeUtils.triangulateShape(profVecs, []);
-  const firstRing = rings[0];
-  const lastRing = rings[rings.length - 1];
+  const capTris = THREE.ShapeUtils.triangulateShape(prof.map(([u, v]) => new THREE.Vector2(u, v)), []);
   for (const [i0, i1, i2] of capTris) {
-    pushTri(firstRing[i0], firstRing[i2], firstRing[i1]);
-    pushTri(lastRing[i0], lastRing[i1], lastRing[i2]);
+    pushTri(rings[0][i0], rings[0][i2], rings[0][i1]);
+    pushTri(rings[rings.length - 1][i0], rings[rings.length - 1][i1], rings[rings.length - 1][i2]);
   }
-
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.computeVertexNormals();
@@ -392,19 +341,13 @@ function buildCutsMesh(cuts, thickness) {
     const z = cut.front ? thickness + 0.25 : -0.25;
     const hw = Math.max(1.0, (cut.width || 3) * 0.5);
     for (const [x1, y1, x2, y2] of cut.lines) {
-      const dx = x2 - x1;
-      const dy = y2 - y1;
+      const dx = x2 - x1, dy = y2 - y1;
       const len = Math.hypot(dx, dy);
       if (len < 0.5) continue;
-      const nx = (-dy / len) * hw;
-      const ny = (dx / len) * hw;
-      const ax = x1 + nx, ay = y1 + ny;
-      const bx = x1 - nx, by = y1 - ny;
-      const cx = x2 - nx, cy = y2 - ny;
-      const dxp = x2 + nx, dyp = y2 + ny;
+      const nx = (-dy / len) * hw, ny = (dx / len) * hw;
       positions.push(
-        ax, ay, z, bx, by, z, cx, cy, z,
-        ax, ay, z, cx, cy, z, dxp, dyp, z
+        x1 + nx, y1 + ny, z, x1 - nx, y1 - ny, z, x2 - nx, y2 - ny, z,
+        x1 + nx, y1 + ny, z, x2 - nx, y2 - ny, z, x2 + nx, y2 + ny, z
       );
     }
   }
@@ -429,7 +372,6 @@ function buildTriMeshGeometry(group) {
 const textureLoader = new THREE.TextureLoader();
 
 function intColorToHex(colorInt) {
-  // В Windows / Delphi TColor хранится как 0x00BBGGRR
   const r = colorInt & 0xff;
   const g = (colorInt >> 8) & 0xff;
   const b = (colorInt >> 16) & 0xff;
@@ -442,8 +384,7 @@ function hashColor(str) {
     h ^= str.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  const hue = Math.abs(h) % 360;
-  return new THREE.Color().setHSL(hue / 360, 0.22, 0.72);
+  return new THREE.Color().setHSL((Math.abs(h) % 360) / 360, 0.22, 0.72);
 }
 
 function createMaterialLibrary(sceneMaterials, config) {
@@ -455,7 +396,6 @@ function createMaterialLibrary(sceneMaterials, config) {
     const nameLower = (m.name || '').toLowerCase();
     const artLower = (m.article || '').toLowerCase();
 
-    // 1. Поиск подходящего пресета цвета из config.json
     let preset = null;
     for (const [key, val] of Object.entries(presets)) {
       if (key === 'DEFAULT') continue;
@@ -466,18 +406,13 @@ function createMaterialLibrary(sceneMaterials, config) {
     }
 
     let baseColor;
-    if (preset && preset.color) {
-      baseColor = new THREE.Color(preset.color);
-    } else if (m.colorInt != null && m.colorInt > 0) {
-      baseColor = new THREE.Color(intColorToHex(m.colorInt));
-    } else if (presets.DEFAULT && presets.DEFAULT.color) {
-      baseColor = new THREE.Color(presets.DEFAULT.color);
-    } else {
-      baseColor = hashColor(m.name || m.id);
-    }
+    if (preset && preset.color) baseColor = new THREE.Color(preset.color);
+    else if (m.colorInt != null && m.colorInt > 0) baseColor = new THREE.Color(intColorToHex(m.colorInt));
+    else if (presets.DEFAULT && presets.DEFAULT.color) baseColor = new THREE.Color(presets.DEFAULT.color);
+    else baseColor = hashColor(m.name || m.id);
 
     const matOpts = {
-      color: baseColor,
+      color: baseColor.clone(),
       roughness: preset?.roughness ?? 0.58,
       metalness: preset?.metalness ?? 0.05,
       side: THREE.DoubleSide,
@@ -493,22 +428,20 @@ function createMaterialLibrary(sceneMaterials, config) {
       matOpts.emissiveIntensity = 0.25;
     }
 
-    // 2. Автоматический подбор текстуры из папки /textures/ по артикулу или имени
     const texMatch = textures.find(
       (t) =>
         (artLower && artLower.length >= 3 && (t.stem === artLower || t.stem.includes(artLower) || artLower.includes(t.stem))) ||
         (nameLower.length >= 4 && (t.stem === nameLower || nameLower.includes(t.stem)))
     );
 
+    let loadedTex = null;
     if (texMatch) {
-      const texUrl = viewerMode === 'static' && !/^https?:|^\//.test(texMatch.url)
-        ? `${basePath}${texMatch.url}`
-        : texMatch.url;
-      const tex = textureLoader.load(texUrl);
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.colorSpace = THREE.SRGBColorSpace;
-      matOpts.map = tex;
+      const texUrl = viewerMode === 'static' && !/^https?:|^\//.test(texMatch.url) ? `${basePath}${texMatch.url}` : texMatch.url;
+      loadedTex = textureLoader.load(texUrl);
+      loadedTex.wrapS = THREE.RepeatWrapping;
+      loadedTex.wrapT = THREE.RepeatWrapping;
+      loadedTex.colorSpace = THREE.SRGBColorSpace;
+      matOpts.map = loadedTex;
       matOpts.color = new THREE.Color('#ffffff');
     }
 
@@ -517,6 +450,9 @@ function createMaterialLibrary(sceneMaterials, config) {
       id: m.id,
       name: m.name,
       article: m.article,
+      baseColorHex: '#' + baseColor.getHexString(),
+      baseColorObj: baseColor.clone(),
+      loadedTex,
       origOpacity: mat.opacity,
       origTransparent: mat.transparent,
       meshes: [],
@@ -526,26 +462,41 @@ function createMaterialLibrary(sceneMaterials, config) {
   return matMap;
 }
 
-// ===== СБОРКА 3D-МОДЕЛИ =====
+// ===== СБОРКА 3D-МОДЕЛИ + ПРИСАДКА + ДЕРЕВО УЗЛОВ =====
 const modelRoot = new THREE.Group();
 scene.add(modelRoot);
 
 const edgeLines = [];
-const animatedItems = []; // { pivot, obj, anim, target: 0|1, progress: 0..1 }
-const clickableMeshes = [];
+const animatedItems = [];
 const allMeshes = [];
+const allNodeRecords = []; // полная таблица узлов (блоки и детали)
+const holeMeshes = []; // слой отверстий присадки
 let showEdges = true;
+let isWireframe = false;
 let isXray = false;
+let showTextures = true;
+let showHoles = false;
 let allOpen = false;
+let currentMatMap = null;
 
 const edgeMaterial = new THREE.LineBasicMaterial({
   color: 0x1f2937,
   transparent: true,
-  opacity: 0.22,
+  opacity: 0.24,
 });
 
-function buildSceneTree(nodes, matMap, furnMeshes) {
-  // Кеш геометрий фурнитуры по FastID
+const holeMaterial = new THREE.MeshStandardMaterial({
+  color: 0x2563eb,
+  roughness: 0.4,
+  metalness: 0.1,
+  transparent: true,
+  opacity: 0.78,
+  clipShadows: false,
+});
+
+const _upY = new THREE.Vector3(0, 1, 0);
+
+function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
   const furnGeoCache = new Map();
   function getFurnPartGeos(fastId) {
     if (!furnGeoCache.has(fastId)) {
@@ -558,19 +509,15 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
     return furnGeoCache.get(fastId);
   }
 
-  function createNodeObj(node) {
+  function createNodeObj(node, parentRecord, nearestBlockRec) {
     const group = new THREE.Group();
     group.name = node.name || '';
-    group.userData = { nodeId: node.id, nodeType: node.type, label: node.name };
 
     if (node.trans) {
-      const [x, y, z] = node.trans.pos;
-      const [qx, qy, qz, qw] = node.trans.quat;
-      group.position.set(x, y, z);
-      group.quaternion.set(qx, qy, qz, qw);
+      group.position.set(...node.trans.pos);
+      group.quaternion.set(...node.trans.quat);
     }
 
-    // Если у узла есть анимация БАЗИСа (AnimType 1 — дверь, 2 — ящик)
     let contentParent = group;
     let animRecord = null;
     if (node.anim && (node.anim.type === 1 || node.anim.type === 2)) {
@@ -599,23 +546,58 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
       animatedItems.push(animRecord);
     }
 
-    // Построение геометрии
+    const isContainer = (node.children && node.children.length > 0 && !node.geom);
+    const rec = {
+      id: node.id,
+      type: node.type,
+      name: node.name || `Объект #${node.id}`,
+      pos: node.pos || null,
+      block: node.block || (nearestBlockRec ? nearestBlockRec.name : null),
+      blockPos: node.blockPos || (nearestBlockRec ? nearestBlockRec.pos : null),
+      dims: node.dims || null,
+      edges: node.edges || null,
+      isBlock: isContainer,
+      obj: group,
+      animRecord: animRecord || (parentRecord ? parentRecord.animRecord : null),
+      parent: parentRecord,
+      blockRecord: isContainer ? null : nearestBlockRec,
+      meshes: [],
+      children: [],
+      materialName: null,
+      materialColorHex: null,
+      treeCheckbox: null,
+      treeRowEl: null,
+    };
+    if (isContainer) rec.blockRecord = rec;
+    allNodeRecords.push(rec);
+
+    const registerMesh = (mesh, mat) => {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.animRecord = rec.animRecord;
+      mesh.userData.nodeRecord = rec;
+      contentParent.add(mesh);
+      allMeshes.push(mesh);
+      rec.meshes.push(mesh);
+      if (mat && mat.userData) {
+        mat.userData.meshes.push(mesh);
+        if (!rec.materialName) {
+          rec.materialName = mat.userData.name;
+          rec.materialColorHex = mat.userData.baseColorHex;
+        }
+      }
+    };
+
     if (node.geom) {
       if (node.geom.kind === 'extrude') {
         const mat = matMap.get(node.geom.material) || matMap.values().next().value;
-        const geo = node.geom.edgeSteps && node.geom.edgeSteps.length > 0
-          ? buildFilletedPanelGeometry(node.geom.loops, node.geom.thickness, node.geom.edgeSteps)
-          : buildExtrudeGeometry(node.geom.loops, node.geom.thickness, node.geom.clipPlanes);
-
+        const geo =
+          node.geom.edgeSteps && node.geom.edgeSteps.length > 0
+            ? buildFilletedPanelGeometry(node.geom.loops, node.geom.thickness, node.geom.edgeSteps)
+            : buildExtrudeGeometry(node.geom.loops, node.geom.thickness, node.geom.clipPlanes);
         if (geo) {
           const mesh = new THREE.Mesh(geo, mat);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          mesh.userData.animRecord = animRecord;
-          contentParent.add(mesh);
-          allMeshes.push(mesh);
-          if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
-
+          registerMesh(mesh, mat);
           const edgesGeo = new THREE.EdgesGeometry(geo, 34);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
@@ -631,25 +613,14 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
         const parts = getFurnPartGeos(node.geom.fastId);
         for (const p of parts) {
           const mat = matMap.get(p.material) || matMap.values().next().value;
-          const mesh = new THREE.Mesh(p.geo, mat);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          mesh.userData.animRecord = animRecord;
-          contentParent.add(mesh);
-          allMeshes.push(mesh);
-          if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
+          registerMesh(new THREE.Mesh(p.geo, mat), mat);
         }
       } else if (node.geom.kind === 'sweep') {
         const geo = buildSweepGeometry(node.geom.profile, node.geom.path);
         if (geo) {
           const mat = matMap.get(node.geom.material) || matMap.values().next().value;
           const mesh = new THREE.Mesh(geo, mat);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          contentParent.add(mesh);
-          allMeshes.push(mesh);
-          if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
-
+          registerMesh(mesh, mat);
           const edgesGeo = new THREE.EdgesGeometry(geo, 28);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
@@ -660,45 +631,51 @@ function buildSceneTree(nodes, matMap, furnMeshes) {
         for (const g of node.geom.groups) {
           const geo = buildTriMeshGeometry(g);
           const mat = matMap.get(g.material) || matMap.values().next().value;
-          const mesh = new THREE.Mesh(geo, mat);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          contentParent.add(mesh);
-          allMeshes.push(mesh);
-          if (mat.userData?.meshes) mat.userData.meshes.push(mesh);
+          registerMesh(new THREE.Mesh(geo, mat), mat);
         }
       }
     }
 
-    // Рекурсия по детям
+    // Отверстия присадки (отдельный переключаемый слой)
+    if (node.holesFastId && furnHoles && furnHoles[node.holesFastId]) {
+      for (const h of furnHoles[node.holesFastId]) {
+        const cylGeo = new THREE.CylinderGeometry(h.r, h.r, h.depth, 10);
+        const hMesh = new THREE.Mesh(cylGeo, holeMaterial);
+        const dir = new THREE.Vector3(...h.d);
+        if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+        dir.normalize();
+        hMesh.quaternion.setFromUnitVectors(_upY, dir);
+        hMesh.position.set(h.p[0], h.p[1], h.p[2]).addScaledVector(dir, h.depth * 0.5);
+        hMesh.visible = showHoles;
+        contentParent.add(hMesh);
+        holeMeshes.push(hMesh);
+      }
+    }
+
+    const nextBlock =
+      isContainer && !['Анимация', 'Присадка', 'Присадки'].includes(rec.name)
+        ? rec
+        : nearestBlockRec;
+
     for (const ch of node.children || []) {
-      const chObj = createNodeObj(ch);
-      contentParent.add(chObj);
+      const chRec = createNodeObj(ch, rec, nextBlock);
+      contentParent.add(chRec.obj);
+      rec.children.push(chRec);
     }
 
-    // Пробрасываем ссылку на animRecord всем потомкам для клика по створке
-    if (animRecord) {
-      contentParent.traverse((o) => {
-        if (o.isMesh && !o.userData.animRecord) {
-          o.userData.animRecord = animRecord;
-        }
-        if (o.isMesh) clickableMeshes.push(o);
-      });
-    }
-
-    return group;
+    return rec;
   }
 
-  const topGroups = [];
+  const rootRecords = [];
   for (const n of nodes) {
-    const obj = createNodeObj(n);
-    modelRoot.add(obj);
-    topGroups.push({ node: n, obj });
+    const rec = createNodeObj(n, null, null);
+    modelRoot.add(rec.obj);
+    rootRecords.push(rec);
   }
-  return topGroups;
+  return rootRecords;
 }
 
-// Центрирование модели на полу (Y = 0)
+// ===== ЦЕНТРИРОВАНИЕ И ПЛАВНАЯ КАМЕРА =====
 let modelBox = new THREE.Box3();
 let modelCenter = new THREE.Vector3();
 let modelSize = new THREE.Vector3();
@@ -712,7 +689,6 @@ function centerModelAndShadow() {
   modelBox.getCenter(modelCenter);
   modelBox.getSize(modelSize);
 
-  // Ставим центр модели по X/Z в 0, а низ модели на Y = 0
   modelRoot.position.set(-modelCenter.x, -modelBox.min.y, -modelCenter.z);
   modelRoot.updateMatrixWorld(true);
 
@@ -732,28 +708,28 @@ function centerModelAndShadow() {
   dirLight.shadow.camera.updateProjectionMatrix();
 }
 
-let camAnim = null; // { startPos, endPos, startTarget, endTarget, elapsed, duration }
+let camAnim = null;
 
-function getFitDistance() {
-  const maxDim = Math.max(modelSize.x, modelSize.y, modelSize.z, 500);
+function getFitDistanceForBox(box) {
+  const sz = new THREE.Vector3();
+  box.getSize(sz);
+  const maxDim = Math.max(sz.x, sz.y, sz.z, 180);
   const fovRad = (camera.fov * Math.PI) / 180;
-  return (maxDim / (2 * Math.tan(fovRad / 2))) * 1.38;
+  return (maxDim / (2 * Math.tan(fovRad / 2))) * 1.42;
 }
 
-function animateCameraToDirection(dirVec, instant = false) {
+function animateCameraToTarget(targetCenter, dirVec, dist, instant = false) {
   const dir = dirVec.clone();
   if (dir.lengthSq() < 1e-6) dir.set(0.62, 0.36, 0.85);
   dir.normalize();
-  // Небольшой сдвиг для чистого «Сверху»/«Снизу», чтобы OrbitControls не ловил gimbal lock
   if (Math.abs(dir.x) < 1e-4 && Math.abs(dir.z) < 1e-4) {
     dir.z = dir.y > 0 ? 0.002 : -0.002;
     dir.normalize();
   }
-  const dist = getFitDistance();
-  const endPos = modelCenter.clone().addScaledVector(dir, dist);
+  const endPos = targetCenter.clone().addScaledVector(dir, dist);
   if (instant) {
     camAnim = null;
-    controls.target.copy(modelCenter);
+    controls.target.copy(targetCenter);
     camera.position.copy(endPos);
     controls.update();
     return;
@@ -762,44 +738,53 @@ function animateCameraToDirection(dirVec, instant = false) {
     startPos: camera.position.clone(),
     endPos,
     startTarget: controls.target.clone(),
-    endTarget: modelCenter.clone(),
+    endTarget: targetCenter.clone(),
     elapsed: 0,
-    duration: 0.32,
+    duration: 0.34,
   };
+}
+
+function animateCameraToDirection(dirVec, instant = false) {
+  animateCameraToTarget(modelCenter, dirVec, getFitDistanceForBox(modelBox), instant);
+}
+
+function focusCameraOnRecord(rec) {
+  if (!rec) return;
+  const box = computeRecordWorldBox(rec);
+  if (box.isEmpty()) return;
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  const curDir = camera.position.clone().sub(controls.target);
+  if (curDir.lengthSq() < 1e-4) curDir.set(0.62, 0.36, 0.85);
+  const dist = Math.max(320, getFitDistanceForBox(box) * 1.08);
+  animateCameraToTarget(center, curDir, dist, false);
 }
 
 function updateCameraAnim(dt) {
   if (!camAnim) return;
   camAnim.elapsed += dt;
   const raw = Math.min(1, camAnim.elapsed / camAnim.duration);
-  const t = 1 - Math.pow(1 - raw, 3); // easeOutCubic
+  const t = 1 - Math.pow(1 - raw, 3);
   camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, t);
   controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, t);
   if (raw >= 1) camAnim = null;
 }
 
-controls.addEventListener('start', () => {
-  camAnim = null; // если пользователь начал крутить руками — прерываем автоперелёт
-});
+controls.addEventListener('start', () => { camAnim = null; });
 
 function setCameraView(mode, instant = false) {
-  if (mode === 'front') {
-    animateCameraToDirection(new THREE.Vector3(0, 0, 1), instant);
-  } else if (mode === 'top') {
-    animateCameraToDirection(new THREE.Vector3(0, 1, 0.002), instant);
-  } else {
-    animateCameraToDirection(new THREE.Vector3(0.62, 0.36, 0.85), instant);
-  }
+  if (mode === 'front') animateCameraToDirection(new THREE.Vector3(0, 0, 1), instant);
+  else if (mode === 'top') animateCameraToDirection(new THREE.Vector3(0, 1, 0.002), instant);
+  else animateCameraToDirection(new THREE.Vector3(0.62, 0.36, 0.85), instant);
 }
 
-// ===== ВИДОВОЙ 3D-КУБ (VIEWCUBE КАК В AUTOCAD) =====
+// ===== ВИДОВОЙ 3D-КУБ (VIEWCUBE) =====
 let viewCubeRender = null;
 let viewCubeUpdateTheme = null;
 
 function initViewCube() {
   const canvas = document.getElementById('viewcube-canvas');
   if (!canvas) return;
-
   const vcRenderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   vcRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   const getSize = () => (window.innerWidth <= 680 ? 88 : 108);
@@ -809,35 +794,22 @@ function initViewCube() {
   const vcScene = new THREE.Scene();
   const vcCamera = new THREE.PerspectiveCamera(34, 1, 0.1, 20);
   const vcDist = 3.25;
-
-  // Порядок граней BoxGeometry в Three.js: +X, -X, +Y, -Y, +Z, -Z
   const faceLabels = ['СПРАВА', 'СЛЕВА', 'СВЕРХУ', 'СНИЗУ', 'СПЕРЕДИ', 'СЗАДИ'];
 
   function makeFaceTexture(label, dark, highlight) {
     const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 256;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext('2d');
-
-    ctx.fillStyle = highlight
-      ? (dark ? '#2563eb' : '#3b82f6')
-      : (dark ? '#262c38' : '#f8fafc');
+    ctx.fillStyle = highlight ? (dark ? '#2563eb' : '#3b82f6') : (dark ? '#262c38' : '#f8fafc');
     ctx.fillRect(0, 0, 256, 256);
-
-    // Аккуратная рамка грани
-    ctx.strokeStyle = highlight
-      ? '#ffffff'
-      : (dark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.22)');
+    ctx.strokeStyle = highlight ? '#ffffff' : (dark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.22)');
     ctx.lineWidth = 10;
     ctx.strokeRect(5, 5, 246, 246);
-
-    // Подпись грани
     ctx.fillStyle = highlight ? '#ffffff' : (dark ? '#e5e7eb' : '#1f2937');
     ctx.font = '700 42px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, 128, 130);
-
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
@@ -846,11 +818,9 @@ function initViewCube() {
 
   let hoveredFaceIdx = -1;
   const cubeMats = faceLabels.map((lbl) => new THREE.MeshBasicMaterial({ map: makeFaceTexture(lbl, false, false) }));
-  const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
-  const cubeMesh = new THREE.Mesh(cubeGeo, cubeMats);
+  const cubeMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), cubeMats);
   vcScene.add(cubeMesh);
 
-  // Полупрозрачный маркер наведения на угол/ребро
   const hotMarker = new THREE.Mesh(
     new THREE.SphereGeometry(0.11, 14, 14),
     new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.9 })
@@ -858,15 +828,14 @@ function initViewCube() {
   hotMarker.visible = false;
   vcScene.add(hotMarker);
 
-  // Короткие цветные оси X/Y/Z у нижнего угла куба (как в CAD)
   const axesOrigin = new THREE.Vector3(-0.62, -0.62, -0.62);
   const addAxis = (dir, color) => {
     const g = new THREE.BufferGeometry().setFromPoints([axesOrigin, axesOrigin.clone().addScaledVector(dir, 0.45)]);
     vcScene.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color })));
   };
-  addAxis(new THREE.Vector3(1, 0, 0), 0xef4444); // X
-  addAxis(new THREE.Vector3(0, 1, 0), 0x22c55e); // Y
-  addAxis(new THREE.Vector3(0, 0, 1), 0x3b82f6); // Z
+  addAxis(new THREE.Vector3(1, 0, 0), 0xef4444);
+  addAxis(new THREE.Vector3(0, 1, 0), 0x22c55e);
+  addAxis(new THREE.Vector3(0, 0, 1), 0x3b82f6);
 
   function refreshFaceTextures(dark, activeFace) {
     for (let i = 0; i < 6; i++) {
@@ -875,12 +844,10 @@ function initViewCube() {
       cubeMats[i].needsUpdate = true;
     }
   }
-
   viewCubeUpdateTheme = (dark) => refreshFaceTextures(dark, hoveredFaceIdx);
 
   const vcRay = new THREE.Raycaster();
   const vcPtr = new THREE.Vector2();
-
   function pickCubeTarget(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
     vcPtr.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -894,18 +861,13 @@ function initViewCube() {
     const dy = Math.abs(p.y) > edgeT ? Math.sign(p.y) : 0;
     const dz = Math.abs(p.z) > edgeT ? Math.sign(p.z) : 0;
     const dir = new THREE.Vector3(dx, dy, dz);
-    if (dir.lengthSq() === 0 && hits[0].face) {
-      dir.copy(hits[0].face.normal);
-    }
+    if (dir.lengthSq() === 0 && hits[0].face) dir.copy(hits[0].face.normal);
     const isCenterFace = Math.abs(dx) + Math.abs(dy) + Math.abs(dz) === 1;
     const faceIdx = hits[0].face ? Math.floor(hits[0].faceIndex / 2) : -1;
     return { dir, isCenterFace, faceIdx, snapPoint: new THREE.Vector3(dx * 0.5, dy * 0.5, dz * 0.5) };
   }
 
-  let dragStart = null;
-  let draggingCube = false;
-  let prevDrag = null;
-
+  let dragStart = null, draggingCube = false, prevDrag = null;
   canvas.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     canvas.setPointerCapture(e.pointerId);
@@ -913,17 +875,13 @@ function initViewCube() {
     prevDrag = { x: e.clientX, y: e.clientY };
     draggingCube = false;
   });
-
   canvas.addEventListener('pointermove', (e) => {
     if (dragStart) {
-      const moved = Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y);
-      if (moved > 5) draggingCube = true;
+      if (Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 5) draggingCube = true;
       if (draggingCube) {
         camAnim = null;
-        const dx = e.clientX - prevDrag.x;
-        const dy = e.clientY - prevDrag.y;
+        const dx = e.clientX - prevDrag.x, dy = e.clientY - prevDrag.y;
         prevDrag = { x: e.clientX, y: e.clientY };
-
         const offset = camera.position.clone().sub(controls.target);
         const sph = new THREE.Spherical().setFromVector3(offset);
         sph.theta -= dx * 0.014;
@@ -935,61 +893,39 @@ function initViewCube() {
         return;
       }
     }
-
     const pick = pickCubeTarget(e.clientX, e.clientY);
     if (!pick) {
-      if (hoveredFaceIdx !== -1) {
-        hoveredFaceIdx = -1;
-        refreshFaceTextures(isDark, -1);
-      }
+      if (hoveredFaceIdx !== -1) { hoveredFaceIdx = -1; refreshFaceTextures(isDark, -1); }
       hotMarker.visible = false;
       return;
     }
-
     if (pick.isCenterFace) {
       hotMarker.visible = false;
-      if (hoveredFaceIdx !== pick.faceIdx) {
-        hoveredFaceIdx = pick.faceIdx;
-        refreshFaceTextures(isDark, hoveredFaceIdx);
-      }
+      if (hoveredFaceIdx !== pick.faceIdx) { hoveredFaceIdx = pick.faceIdx; refreshFaceTextures(isDark, hoveredFaceIdx); }
     } else {
-      if (hoveredFaceIdx !== -1) {
-        hoveredFaceIdx = -1;
-        refreshFaceTextures(isDark, -1);
-      }
+      if (hoveredFaceIdx !== -1) { hoveredFaceIdx = -1; refreshFaceTextures(isDark, -1); }
       hotMarker.position.copy(pick.snapPoint);
       hotMarker.visible = true;
     }
   });
-
   canvas.addEventListener('pointerup', (e) => {
     if (!dragStart) return;
     const wasDrag = draggingCube;
-    dragStart = null;
-    draggingCube = false;
-    prevDrag = null;
+    dragStart = null; draggingCube = false; prevDrag = null;
     if (!wasDrag) {
       const pick = pickCubeTarget(e.clientX, e.clientY);
       if (pick) animateCameraToDirection(pick.dir, false);
     }
   });
-
   canvas.addEventListener('pointerleave', () => {
     if (!dragStart) {
-      if (hoveredFaceIdx !== -1) {
-        hoveredFaceIdx = -1;
-        refreshFaceTextures(isDark, -1);
-      }
+      if (hoveredFaceIdx !== -1) { hoveredFaceIdx = -1; refreshFaceTextures(isDark, -1); }
       hotMarker.visible = false;
     }
   });
-
   window.addEventListener('resize', () => {
     const next = getSize();
-    if (next !== size) {
-      size = next;
-      vcRenderer.setSize(size, size, false);
-    }
+    if (next !== size) { size = next; vcRenderer.setSize(size, size, false); }
   });
 
   const tmpDir = new THREE.Vector3();
@@ -1003,7 +939,7 @@ function initViewCube() {
 }
 initViewCube();
 
-// ===== РАЗРЕЗ МОДЕЛИ ПО ОСЯМ X / Y / Z + СПЛОШНАЯ ЗАЛИВКА СРЕЗОВ (STENCIL CAPS) =====
+// ===== РАЗРЕЗ МОДЕЛИ (X / Y / Z + STENCIL CAPS + КОНТУРЫ) =====
 const clipPlanes = {
   xMin: new THREE.Plane(new THREE.Vector3(1, 0, 0), Infinity),
   xMax: new THREE.Plane(new THREE.Vector3(-1, 0, 0), Infinity),
@@ -1013,96 +949,54 @@ const clipPlanes = {
   zMax: new THREE.Plane(new THREE.Vector3(0, 0, -1), Infinity),
 };
 const clipKeys = ['xMin', 'xMax', 'yMin', 'yMax', 'zMin', 'zMax'];
-const stencilCapState = {}; // key -> { built, backMat, frontMat, stencilMeshes, capMesh }
+const stencilCapState = {};
 
 function ensureStencilCapForPlane(key, index) {
   if (stencilCapState[key]) return stencilCapState[key];
-
   const plane = clipPlanes[key];
   const otherPlanes = clipKeys.filter((k) => k !== key).map((k) => clipPlanes[k]);
   const allSix = clipKeys.map((k) => clipPlanes[k]);
 
   const backMat = new THREE.MeshBasicMaterial({
-    depthWrite: false,
-    depthTest: false,
-    colorWrite: false,
-    side: THREE.BackSide,
-    stencilWrite: true,
-    stencilFunc: THREE.AlwaysStencilFunc,
-    stencilFail: THREE.IncrementWrapStencilOp,
-    stencilZFail: THREE.IncrementWrapStencilOp,
-    stencilZPass: THREE.IncrementWrapStencilOp,
+    depthWrite: false, depthTest: false, colorWrite: false, side: THREE.BackSide,
+    stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: THREE.IncrementWrapStencilOp, stencilZFail: THREE.IncrementWrapStencilOp, stencilZPass: THREE.IncrementWrapStencilOp,
     clippingPlanes: allSix,
   });
-
   const frontMat = new THREE.MeshBasicMaterial({
-    depthWrite: false,
-    depthTest: false,
-    colorWrite: false,
-    side: THREE.FrontSide,
-    stencilWrite: true,
-    stencilFunc: THREE.AlwaysStencilFunc,
-    stencilFail: THREE.DecrementWrapStencilOp,
-    stencilZFail: THREE.DecrementWrapStencilOp,
-    stencilZPass: THREE.DecrementWrapStencilOp,
+    depthWrite: false, depthTest: false, colorWrite: false, side: THREE.FrontSide,
+    stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: THREE.DecrementWrapStencilOp, stencilZFail: THREE.DecrementWrapStencilOp, stencilZPass: THREE.DecrementWrapStencilOp,
     clippingPlanes: allSix,
   });
 
   const baseOrder = 10 + index * 3;
   const stencilMeshes = [];
-
   for (const srcMesh of allMeshes) {
     if (!srcMesh.parent || !srcMesh.geometry) continue;
     const mBack = new THREE.Mesh(srcMesh.geometry, backMat);
-    mBack.renderOrder = baseOrder;
-    mBack.visible = false;
-    mBack.userData.isStencilHelper = true;
-    mBack.userData.sourceMesh = srcMesh;
+    mBack.renderOrder = baseOrder; mBack.visible = false; mBack.userData.sourceMesh = srcMesh;
     srcMesh.parent.add(mBack);
-
     const mFront = new THREE.Mesh(srcMesh.geometry, frontMat);
-    mFront.renderOrder = baseOrder;
-    mFront.visible = false;
-    mFront.userData.isStencilHelper = true;
-    mFront.userData.sourceMesh = srcMesh;
+    mFront.renderOrder = baseOrder; mFront.visible = false; mFront.userData.sourceMesh = srcMesh;
     srcMesh.parent.add(mFront);
-
     stencilMeshes.push(mBack, mFront);
   }
 
-  // Заглушка среза: плотный контрастный цвет среза плиты (как на чертеже)
   const capMat = new THREE.MeshStandardMaterial({
-    color: 0xc9b99f,
-    roughness: 0.72,
-    metalness: 0.04,
-    side: THREE.DoubleSide,
+    color: 0xc9b99f, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide,
     clippingPlanes: otherPlanes,
-    stencilWrite: true,
-    stencilRef: 0,
-    stencilFunc: THREE.NotEqualStencilFunc,
-    stencilFail: THREE.ZeroStencilOp,
-    stencilZFail: THREE.ZeroStencilOp,
-    stencilZPass: THREE.ZeroStencilOp,
+    stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.ZeroStencilOp, stencilZFail: THREE.ZeroStencilOp, stencilZPass: THREE.ZeroStencilOp,
   });
-
   const capSize = Math.max(modelSize.length() * 3, 12000);
   const capMesh = new THREE.Mesh(new THREE.PlaneGeometry(capSize, capSize), capMat);
-  capMesh.renderOrder = baseOrder + 1;
-  capMesh.visible = false;
-  capMesh.frustumCulled = false;
+  capMesh.renderOrder = baseOrder + 1; capMesh.visible = false; capMesh.frustumCulled = false;
   scene.add(capMesh);
 
-  // Чёткий контур каждой срезанной панели поверх заливки (чтобы стыки деталей не сливались)
-  const outlineMat = new THREE.LineBasicMaterial({
-    color: 0x111827,
-    clippingPlanes: otherPlanes,
-    depthTest: true,
-  });
-  const outlineGeo = new THREE.BufferGeometry();
-  const outlineMesh = new THREE.LineSegments(outlineGeo, outlineMat);
-  outlineMesh.renderOrder = baseOrder + 2;
-  outlineMesh.visible = false;
-  outlineMesh.frustumCulled = false;
+  const outlineMat = new THREE.LineBasicMaterial({ color: 0x111827, clippingPlanes: otherPlanes, depthTest: true });
+  const outlineMesh = new THREE.LineSegments(new THREE.BufferGeometry(), outlineMat);
+  outlineMesh.renderOrder = baseOrder + 2; outlineMesh.visible = false; outlineMesh.frustumCulled = false;
   scene.add(outlineMesh);
 
   const state = { backMat, frontMat, stencilMeshes, capMesh, outlineMesh, plane };
@@ -1110,38 +1004,30 @@ function ensureStencilCapForPlane(key, index) {
   return state;
 }
 
-// Вспомогательные векторы для быстрого расчёта контура среза (без лишних аллокаций)
-const _vA = new THREE.Vector3();
-const _vB = new THREE.Vector3();
-const _vC = new THREE.Vector3();
-const _p1 = new THREE.Vector3();
-const _p2 = new THREE.Vector3();
-const _boxW = new THREE.Box3();
+const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vC = new THREE.Vector3();
+const _p1 = new THREE.Vector3(), _p2 = new THREE.Vector3();
 const _meshCorners = Array.from({ length: 8 }, () => new THREE.Vector3());
 
+function isObjectVisibleWorld(obj) {
+  let cur = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
 function updateSectionOutline(st) {
-  const plane = st.plane;
-  const n = plane.normal;
-  const eps = 1e-3;
-  const lift = 0.45; // чуть выше Stencil-заглушки (+0.08 мм), чтобы контур был кристально чётким
+  const plane = st.plane, n = plane.normal, eps = 1e-3, lift = 0.45;
   const segCoords = [];
 
   for (const srcMesh of allMeshes) {
-    if (!srcMesh.geometry) continue;
-    let vis = true;
-    let cur = srcMesh;
-    while (cur) {
-      if (!cur.visible) { vis = false; break; }
-      cur = cur.parent;
-    }
-    if (!vis) continue;
-
+    if (!srcMesh.geometry || !isObjectVisibleWorld(srcMesh)) continue;
     const geo = srcMesh.geometry;
     if (!geo.boundingBox) geo.computeBoundingBox();
     const bb = geo.boundingBox;
     if (!bb) continue;
 
-    // Быстрая проверка пересечения мирового boundingBox меша с плоскостью
     srcMesh.updateWorldMatrix(true, false);
     const matW = srcMesh.matrixWorld;
     _meshCorners[0].set(bb.min.x, bb.min.y, bb.min.z).applyMatrix4(matW);
@@ -1153,54 +1039,37 @@ function updateSectionOutline(st) {
     _meshCorners[6].set(bb.max.x, bb.max.y, bb.min.z).applyMatrix4(matW);
     _meshCorners[7].set(bb.max.x, bb.max.y, bb.max.z).applyMatrix4(matW);
 
-    let minD = Infinity;
-    let maxD = -Infinity;
+    let minD = Infinity, maxD = -Infinity;
     for (let c = 0; c < 8; c++) {
       const d = plane.distanceToPoint(_meshCorners[c]);
-      if (d < minD) minD = d;
-      if (d > maxD) maxD = d;
+      if (d < minD) minD = d; if (d > maxD) maxD = d;
     }
     if (minD > eps || maxD < -eps) continue;
 
-    const pos = geo.attributes.position;
-    const idx = geo.index;
+    const pos = geo.attributes.position, idx = geo.index;
     const triCount = idx ? idx.count / 3 : pos.count / 3;
-
     for (let t = 0; t < triCount; t++) {
       const i0 = idx ? idx.getX(t * 3) : t * 3;
       const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
       const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-
       _vA.fromBufferAttribute(pos, i0).applyMatrix4(matW);
       _vB.fromBufferAttribute(pos, i1).applyMatrix4(matW);
       _vC.fromBufferAttribute(pos, i2).applyMatrix4(matW);
-
-      const dA = plane.distanceToPoint(_vA);
-      const dB = plane.distanceToPoint(_vB);
-      const dC = plane.distanceToPoint(_vC);
-
-      // Игнорируем треугольники целиком по одну сторону или лежащие в самой плоскости
+      const dA = plane.distanceToPoint(_vA), dB = plane.distanceToPoint(_vB), dC = plane.distanceToPoint(_vC);
       if ((dA > eps && dB > eps && dC > eps) || (dA < -eps && dB < -eps && dC < -eps)) continue;
       if (Math.abs(dA) <= eps && Math.abs(dB) <= eps && Math.abs(dC) <= eps) continue;
 
       let hits = 0;
       const addEdge = (u, v, du, dv) => {
         if ((du > eps && dv < -eps) || (du < -eps && dv > eps)) {
-          const frac = du / (du - dv);
-          const target = hits === 0 ? _p1 : _p2;
-          target.lerpVectors(u, v, frac);
-          hits++;
+          (hits === 0 ? _p1 : _p2).lerpVectors(u, v, du / (du - dv)); hits++;
         } else if (Math.abs(du) <= eps && Math.abs(dv) > eps) {
-          const target = hits === 0 ? _p1 : _p2;
-          target.copy(u);
-          hits++;
+          (hits === 0 ? _p1 : _p2).copy(u); hits++;
         }
       };
-
       addEdge(_vA, _vB, dA, dB);
       if (hits < 2) addEdge(_vB, _vC, dB, dC);
       if (hits < 2) addEdge(_vC, _vA, dC, dA);
-
       if (hits === 2 && _p1.distanceToSquared(_p2) > 0.04) {
         segCoords.push(
           _p1.x + n.x * lift, _p1.y + n.y * lift, _p1.z + n.z * lift,
@@ -1209,7 +1078,6 @@ function updateSectionOutline(st) {
       }
     }
   }
-
   st.outlineMesh.geometry.dispose();
   const nextGeo = new THREE.BufferGeometry();
   nextGeo.setAttribute('position', new THREE.Float32BufferAttribute(segCoords, 3));
@@ -1220,8 +1088,7 @@ function updateSectionOutline(st) {
 function updateStencilCaps(activeMap) {
   for (let i = 0; i < clipKeys.length; i++) {
     const key = clipKeys[i];
-    const isActive = Boolean(activeMap[key]);
-    if (!isActive) {
+    if (!activeMap[key]) {
       const st = stencilCapState[key];
       if (st) {
         st.capMesh.visible = false;
@@ -1230,132 +1097,355 @@ function updateStencilCaps(activeMap) {
       }
       continue;
     }
-
     const st = ensureStencilCapForPlane(key, i);
-    st.capMesh.visible = true;
-    // Позиционируем заглушку на +0.08 мм внутрь видимой стороны плоскости,
-    // чтобы глобальная плоскость отсечения никогда не срезала саму заглушку
+    st.capMesh.visible = !isWireframe;
     st.plane.coplanarPoint(st.capMesh.position);
     st.capMesh.position.addScaledVector(st.plane.normal, 0.08);
-    const lookTarget = st.capMesh.position.clone().sub(st.plane.normal);
-    st.capMesh.lookAt(lookTarget);
-
+    st.capMesh.lookAt(st.capMesh.position.clone().sub(st.plane.normal));
     for (const sm of st.stencilMeshes) {
-      let vis = true;
-      let cur = sm.userData.sourceMesh;
-      while (cur) {
-        if (!cur.visible) { vis = false; break; }
-        cur = cur.parent;
-      }
-      sm.visible = vis;
+      sm.visible = !isWireframe && sm.userData.sourceMesh ? isObjectVisibleWorld(sm.userData.sourceMesh) : false;
     }
-
     updateSectionOutline(st);
   }
 }
 
-function setupClipSliders() {
-  const panel = document.getElementById('clip-panel');
-  const btnClip = document.getElementById('btn-clip');
-  if (!panel || !btnClip) return;
+// ===== УПРАВЛЕНИЕ ВСПЛЫВАЮЩИМИ ПАНЕЛЯМИ НАД ДОКОМ =====
+const clipPanelEl = document.getElementById('clip-panel');
+const viewPopoverEl = document.getElementById('view-popover');
+const bgPopoverEl = document.getElementById('bg-popover');
+const btnClipDock = document.getElementById('btn-clip');
+const btnViewPopDock = document.getElementById('btn-view-pop');
+const btnBgPopDock = document.getElementById('btn-bg-pop');
 
+function closeAllDockPopovers(exceptEl = null) {
+  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl]) {
+    if (el && el !== exceptEl) el.classList.add('hidden');
+  }
+  btnViewPopDock.classList.toggle('active', !viewPopoverEl.classList.contains('hidden'));
+  btnBgPopDock.classList.toggle('active', !bgPopoverEl.classList.contains('hidden'));
+  if (window.__syncClipBtnState) window.__syncClipBtnState();
+}
+
+function setupClipSliders() {
   const axes = [
     { key: 'x', minEl: document.getElementById('clip-x-min'), maxEl: document.getElementById('clip-x-max'), fill: document.getElementById('clip-x-fill'), label: document.getElementById('clip-x-val') },
     { key: 'y', minEl: document.getElementById('clip-y-min'), maxEl: document.getElementById('clip-y-max'), fill: document.getElementById('clip-y-fill'), label: document.getElementById('clip-y-val') },
     { key: 'z', minEl: document.getElementById('clip-z-min'), maxEl: document.getElementById('clip-z-max'), fill: document.getElementById('clip-z-fill'), label: document.getElementById('clip-z-val') },
   ];
+  let anyClipActive = false;
+
+  const syncBtn = () => btnClipDock.classList.toggle('active', anyClipActive || !clipPanelEl.classList.contains('hidden'));
+  window.__syncClipBtnState = syncBtn;
 
   const applyClip = () => {
     if (modelBox.isEmpty()) return;
-    let anyActive = false;
+    anyClipActive = false;
     const activeMap = {};
-    const pad = 6; // небольшой запас 6 мм по краям модели
-
+    const pad = 6;
     for (const ax of axes) {
-      let vMin = Number(ax.minEl.value);
-      let vMax = Number(ax.maxEl.value);
-      if (vMin > vMax - 10) {
-        vMin = Math.max(0, vMax - 10);
-        ax.minEl.value = String(vMin);
-      }
-      const pMin = vMin / 1000;
-      const pMax = vMax / 1000;
+      let vMin = Number(ax.minEl.value), vMax = Number(ax.maxEl.value);
+      if (vMin > vMax - 10) { vMin = Math.max(0, vMax - 10); ax.minEl.value = String(vMin); }
+      const pMin = vMin / 1000, pMax = vMax / 1000;
       ax.fill.style.left = `${pMin * 100}%`;
       ax.fill.style.right = `${(1 - pMax) * 100}%`;
-
-      const bMin = modelBox.min[ax.key] - pad;
-      const bMax = modelBox.max[ax.key] + pad;
+      const bMin = modelBox.min[ax.key] - pad, bMax = modelBox.max[ax.key] + pad;
       const span = Math.max(1, bMax - bMin);
-      const cutLo = bMin + span * pMin;
-      const cutHi = bMin + span * pMax;
-
+      const cutLo = bMin + span * pMin, cutHi = bMin + span * pMax;
       const realSpan = Math.round(modelSize[ax.key]);
       ax.label.textContent = `${Math.round(realSpan * pMin)} — ${Math.round(realSpan * pMax)} мм`;
-
-      const loOn = vMin > 0;
-      const hiOn = vMax < 1000;
-      if (loOn || hiOn) anyActive = true;
+      const loOn = vMin > 0, hiOn = vMax < 1000;
+      if (loOn || hiOn) anyClipActive = true;
       activeMap[`${ax.key}Min`] = loOn;
       activeMap[`${ax.key}Max`] = hiOn;
       clipPlanes[`${ax.key}Min`].constant = loOn ? -cutLo : Infinity;
       clipPlanes[`${ax.key}Max`].constant = hiOn ? cutHi : Infinity;
     }
-
-    renderer.clippingPlanes = anyActive
+    renderer.clippingPlanes = anyClipActive
       ? [clipPlanes.xMin, clipPlanes.xMax, clipPlanes.yMin, clipPlanes.yMax, clipPlanes.zMin, clipPlanes.zMax]
       : [];
     updateStencilCaps(activeMap);
-    btnClip.classList.toggle('active', anyActive || !panel.classList.contains('hidden'));
+    syncBtn();
   };
 
   for (const ax of axes) {
     ax.minEl.addEventListener('input', () => {
-      if (Number(ax.minEl.value) > Number(ax.maxEl.value) - 10) {
-        ax.minEl.value = String(Math.max(0, Number(ax.maxEl.value) - 10));
-      }
+      if (Number(ax.minEl.value) > Number(ax.maxEl.value) - 10) ax.minEl.value = String(Math.max(0, Number(ax.maxEl.value) - 10));
       applyClip();
     });
     ax.maxEl.addEventListener('input', () => {
-      if (Number(ax.maxEl.value) < Number(ax.minEl.value) + 10) {
-        ax.maxEl.value = String(Math.min(1000, Number(ax.minEl.value) + 10));
-      }
+      if (Number(ax.maxEl.value) < Number(ax.minEl.value) + 10) ax.maxEl.value = String(Math.min(1000, Number(ax.minEl.value) + 10));
       applyClip();
     });
   }
-
   document.getElementById('btn-clip-reset').addEventListener('click', () => {
-    for (const ax of axes) {
-      ax.minEl.value = '0';
-      ax.maxEl.value = '1000';
-    }
+    for (const ax of axes) { ax.minEl.value = '0'; ax.maxEl.value = '1000'; }
     applyClip();
   });
-
-  btnClip.addEventListener('click', () => {
-    panel.classList.toggle('hidden');
+  btnClipDock.addEventListener('click', () => {
+    const willOpen = clipPanelEl.classList.contains('hidden');
+    closeAllDockPopovers(willOpen ? clipPanelEl : null);
+    clipPanelEl.classList.toggle('hidden', !willOpen);
     applyClip();
   });
   document.getElementById('btn-clip-close').addEventListener('click', () => {
-    panel.classList.add('hidden');
-    applyClip();
+    clipPanelEl.classList.add('hidden');
+    syncBtn();
   });
-
   window.__updateClipBounds = applyClip;
 }
 setupClipSliders();
 
-// ===== МАГНИТНАЯ 3D-ЛИНЕЙКА (ПРИЛИПАНИЕ К УГЛАМ, РЁБРАМ И СРЕЗАМ) =====
+// ===== ВЫДЕЛЕНИЕ ДЕТАЛИ / БЛОКА + КАРТОЧКА СВОЙСТВ + ПОКАЗАТЬ ВСЕ =====
+let selectMode = 'part'; // 'part' | 'block'
+let selectedRecord = null;
+const activeHighlights = []; // [{ parent, overlay, outline }]
+
+const highlightFillMat = new THREE.MeshBasicMaterial({
+  color: 0x2563eb,
+  transparent: true,
+  opacity: 0.24,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -3,
+  polygonOffsetUnits: -3,
+});
+const highlightEdgeMat = new THREE.LineBasicMaterial({ color: 0x1d4ed8, depthTest: false });
+
+const partCardEl = document.getElementById('part-card');
+const showAllFab = document.getElementById('btn-show-all');
+
+function collectRecordMeshes(rec, out = []) {
+  for (const m of rec.meshes) out.push(m);
+  for (const ch of rec.children) collectRecordMeshes(ch, out);
+  return out;
+}
+
+function computeRecordWorldBox(rec) {
+  const box = new THREE.Box3();
+  const meshes = collectRecordMeshes(rec);
+  for (const m of meshes) {
+    if (!m.geometry) continue;
+    m.updateWorldMatrix(true, false);
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    const b = m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld);
+    box.union(b);
+  }
+  return box;
+}
+
+function clearSelectionHighlight() {
+  for (const h of activeHighlights) {
+    h.overlay.parent?.remove(h.overlay);
+    if (h.outline) {
+      h.outline.parent?.remove(h.outline);
+      h.outline.geometry?.dispose();
+    }
+  }
+  activeHighlights.length = 0;
+  if (selectedRecord?.treeRowEl) selectedRecord.treeRowEl.classList.remove('selected');
+}
+
+function applySelectionHighlight(rec) {
+  clearSelectionHighlight();
+  if (!rec) return;
+  const meshes = collectRecordMeshes(rec);
+  for (const m of meshes) {
+    if (!m.geometry || !m.parent) continue;
+    const overlay = new THREE.Mesh(m.geometry, highlightFillMat);
+    overlay.renderOrder = 800;
+    m.add(overlay);
+    let outline = null;
+    if (m.userData.edgesGeo) {
+      outline = new THREE.LineSegments(m.userData.edgesGeo.clone(), highlightEdgeMat);
+      outline.renderOrder = 801;
+      m.add(outline);
+    }
+    activeHighlights.push({ overlay, outline });
+  }
+  if (rec.treeRowEl) {
+    rec.treeRowEl.classList.add('selected');
+    rec.treeRowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+function selectRecord(rec) {
+  if (!rec) {
+    clearSelectionHighlight();
+    selectedRecord = null;
+    partCardEl.classList.add('hidden');
+    if (bboxDimsVisible) rebuildBBoxDims();
+    return;
+  }
+  selectedRecord = rec;
+  applySelectionHighlight(rec);
+
+  const pcPos = document.getElementById('pc-pos');
+  const pcName = document.getElementById('pc-name');
+  const pcBlock = document.getElementById('pc-block');
+  const pcMat = document.getElementById('pc-mat');
+  const pcSwatch = document.getElementById('pc-swatch');
+  const pcDims = document.getElementById('pc-dims');
+  const pcEdgesRow = document.getElementById('pc-edges-row');
+  const pcEdges = document.getElementById('pc-edges');
+  const pcAnim = document.getElementById('pc-anim');
+
+  if (rec.pos) {
+    pcPos.textContent = `Поз. ${rec.pos}`;
+    pcPos.style.display = 'inline-block';
+  } else {
+    pcPos.style.display = 'none';
+  }
+  pcName.textContent = rec.name;
+
+  const meshes = collectRecordMeshes(rec);
+  if (rec.isBlock) {
+    pcBlock.textContent = `Блок / модуль • элементов: ${meshes.length}`;
+    pcBlock.style.display = 'block';
+  } else if (rec.block) {
+    pcBlock.textContent = `Блок: ${rec.blockPos ? `[${rec.blockPos}] ` : ''}${rec.block}`;
+    pcBlock.style.display = 'block';
+  } else {
+    pcBlock.style.display = 'none';
+  }
+
+  // Материал
+  if (rec.materialName) {
+    pcMat.textContent = rec.materialName;
+    pcSwatch.style.background = rec.materialColorHex || '#cbd5e1';
+    pcSwatch.style.display = 'inline-block';
+  } else if (rec.isBlock) {
+    pcMat.textContent = `Сборка (${meshes.length} дет.)`;
+    pcSwatch.style.display = 'none';
+  } else {
+    pcMat.textContent = '—';
+    pcSwatch.style.display = 'none';
+  }
+
+  // Габариты Д × Ш × Т
+  if (rec.dims && rec.dims.length === 3) {
+    pcDims.textContent = `${rec.dims[0]} × ${rec.dims[1]} × ${rec.dims[2]} мм`;
+  } else {
+    const box = computeRecordWorldBox(rec);
+    const sz = new THREE.Vector3();
+    box.getSize(sz);
+    const arr = [Math.round(sz.x), Math.round(sz.y), Math.round(sz.z)];
+    pcDims.textContent = `${arr[0]} × ${arr[1]} × ${arr[2]} мм`;
+  }
+
+  // Кромки
+  if (rec.edges && rec.edges.length > 0) {
+    pcEdges.textContent = rec.edges.map((e) => (e.thick ? `${e.mat} ${e.thick}мм` : e.mat)).join(', ');
+    pcEdgesRow.style.display = 'flex';
+  } else {
+    pcEdgesRow.style.display = 'none';
+  }
+
+  // Анимация (если деталь/блок открывается)
+  if (rec.animRecord) {
+    pcAnim.style.display = 'inline-block';
+    pcAnim.textContent = rec.animRecord.target > 0.5 ? 'Закрыть' : 'Открыть';
+  } else {
+    pcAnim.style.display = 'none';
+  }
+
+  partCardEl.classList.remove('hidden');
+  if (bboxDimsVisible) rebuildBBoxDims();
+}
+
+function checkAnyHidden() {
+  const anyHidden = allMeshes.some((m) => !isObjectVisibleWorld(m));
+  showAllFab.classList.toggle('hidden', !anyHidden);
+}
+
+function showAllObjects() {
+  for (const rec of allNodeRecords) {
+    rec.obj.visible = true;
+    if (rec.treeCheckbox) rec.treeCheckbox.checked = true;
+  }
+  for (const m of allMeshes) m.visible = true;
+  if (currentMatMap) {
+    for (const mat of currentMatMap.values()) {
+      if (mat.userData.matCheckbox) mat.userData.matCheckbox.checked = true;
+    }
+  }
+  checkAnyHidden();
+  if (window.__updateClipBounds) window.__updateClipBounds();
+  if (bboxDimsVisible) rebuildBBoxDims();
+  showBanner('Показаны все элементы', 1500);
+}
+
+function hideRecord(rec) {
+  if (!rec) return;
+  rec.obj.visible = false;
+  if (rec.treeCheckbox) rec.treeCheckbox.checked = false;
+  selectRecord(null);
+  checkAnyHidden();
+  if (window.__updateClipBounds) window.__updateClipBounds();
+  if (bboxDimsVisible) rebuildBBoxDims();
+}
+
+function isolateRecord(rec) {
+  if (!rec) return;
+  const keepMeshes = new Set(collectRecordMeshes(rec));
+  for (const recItem of allNodeRecords) recItem.obj.visible = true;
+  for (const m of allMeshes) m.visible = keepMeshes.has(m);
+  // Синхронизируем чекбоксы дерева
+  for (const recItem of allNodeRecords) {
+    if (recItem.treeCheckbox) {
+      const ms = collectRecordMeshes(recItem);
+      recItem.treeCheckbox.checked = ms.some((m) => m.visible);
+    }
+  }
+  checkAnyHidden();
+  focusCameraOnRecord(rec);
+  if (window.__updateClipBounds) window.__updateClipBounds();
+  if (bboxDimsVisible) rebuildBBoxDims();
+  showBanner(`Изолировано: ${rec.name}`, 2000);
+}
+
+document.getElementById('pc-close').addEventListener('click', () => selectRecord(null));
+document.getElementById('pc-hide').addEventListener('click', () => hideRecord(selectedRecord));
+document.getElementById('pc-isolate').addEventListener('click', () => isolateRecord(selectedRecord));
+document.getElementById('pc-zoom').addEventListener('click', () => focusCameraOnRecord(selectedRecord));
+document.getElementById('pc-anim').addEventListener('click', () => {
+  if (!selectedRecord?.animRecord) return;
+  const a = selectedRecord.animRecord;
+  a.target = a.target > 0.5 ? 0 : 1;
+  document.getElementById('pc-anim').textContent = a.target > 0.5 ? 'Закрыть' : 'Открыть';
+});
+showAllFab.addEventListener('click', showAllObjects);
+document.getElementById('panel-show-all-btn').addEventListener('click', showAllObjects);
+
+const modePartBtn = document.getElementById('mode-part-btn');
+const modeBlockBtn = document.getElementById('mode-block-btn');
+function setSelectMode(mode) {
+  selectMode = mode;
+  modePartBtn.classList.toggle('active', mode === 'part');
+  modeBlockBtn.classList.toggle('active', mode === 'block');
+  showBanner(mode === 'block' ? 'Режим клика: выделяется весь блок/модуль' : 'Режим клика: выделяется отдельная деталь', 1800);
+}
+modePartBtn.addEventListener('click', () => setSelectMode('part'));
+modeBlockBtn.addEventListener('click', () => setSelectMode('block'));
+
+// ===== МАГНИТНАЯ 3D-ЛИНЕЙКА + «МЕЖДУ» + «ГАБАРИТЫ» =====
 let rulerActive = false;
+let rulerTool = 'points'; // 'points' | 'between'
 let rulerStartPt = null;
-let lastSnap = null; // { point: Vector3, kind: 'vertex'|'mid'|'edge'|'face', screenX, screenY }
+let betweenFirstRec = null;
+let lastSnap = null;
 let shiftPressed = false;
-let orthoLocked = false; // кнопка «По осям» для телефона, планшета и ПК
-const rulerMeasurements = []; // [{ a, b, group, labelEl }]
+let orthoLocked = false;
+let bboxDimsVisible = false;
+const rulerMeasurements = [];
 
 const rulerGroup = new THREE.Group();
 scene.add(rulerGroup);
 
-// Оверлей для 2D-меток размеров, магнитного прицела и HUD-панели линейки
+const bboxGroup = new THREE.Group();
+scene.add(bboxGroup);
+const bboxLabels = []; // [{ pos: Vector3, el }]
+
 const rulerOverlay = document.createElement('div');
 rulerOverlay.id = 'ruler-overlay';
 document.body.appendChild(rulerOverlay);
@@ -1372,36 +1462,61 @@ rulerOverlay.appendChild(liveLabelEl);
 const rulerHud = document.createElement('div');
 rulerHud.className = 'ruler-hud hidden';
 rulerHud.innerHTML =
-  '<span id="ruler-hud-text">Линейка: наведите на угол или ребро</span>' +
-  '<button id="ruler-ortho-btn" class="ruler-hud-btn" type="button" title="Строго по осям X, Y или Z (как Shift)">По осям</button>' +
+  '<span id="ruler-hud-text">Линейка: угол (зелёный) или ребро (жёлтый)</span>' +
+  '<button id="ruler-points-btn" class="ruler-hud-btn active" type="button">По точкам</button>' +
+  '<button id="ruler-ortho-btn" class="ruler-hud-btn" type="button" title="Строго по осям X/Y/Z (Shift)">По осям</button>' +
+  '<button id="ruler-between-btn" class="ruler-hud-btn" type="button" title="Чистое расстояние между 2 деталями">Между</button>' +
+  '<button id="ruler-bbox-btn" class="ruler-hud-btn" type="button" title="Общие размеры Ш × В × Г">Габариты</button>' +
   '<button id="ruler-clear-btn" class="ruler-hud-btn" type="button">Очистить</button>';
 document.body.appendChild(rulerHud);
+
 const rulerHudText = document.getElementById('ruler-hud-text');
+const rulerPointsBtn = document.getElementById('ruler-points-btn');
 const rulerOrthoBtn = document.getElementById('ruler-ortho-btn');
+const rulerBetweenBtn = document.getElementById('ruler-between-btn');
+const rulerBBoxBtn = document.getElementById('ruler-bbox-btn');
 
 function updateOrthoBtnUI() {
   rulerOrthoBtn.classList.toggle('active', orthoLocked || shiftPressed);
 }
 
+function setRulerTool(tool) {
+  rulerTool = tool;
+  rulerStartPt = null;
+  betweenFirstRec = null;
+  previewLine.visible = false;
+  previewStartDot.visible = false;
+  liveLabelEl.style.display = 'none';
+  snapMarkerEl.style.display = 'none';
+  rulerPointsBtn.classList.toggle('active', tool === 'points');
+  rulerBetweenBtn.classList.toggle('active', tool === 'between');
+  rulerHudText.textContent =
+    tool === 'between'
+      ? 'Между: кликните по 1-й детали (или грани)'
+      : 'По точкам: наведите на угол (зелёный) или ребро (жёлтый)';
+}
+
+rulerPointsBtn.addEventListener('click', (e) => { e.stopPropagation(); setRulerTool('points'); });
+rulerBetweenBtn.addEventListener('click', (e) => { e.stopPropagation(); setRulerTool('between'); });
 rulerOrthoBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   orthoLocked = !orthoLocked;
   updateOrthoBtnUI();
-  if (rulerStartPt && lastSnap) {
-    updateLivePreview(applyOrthoIfShift(lastSnap.point));
-  }
+  if (rulerStartPt && lastSnap) updateLivePreview(applyOrthoIfShift(lastSnap.point));
 });
 
-// Живая 3D-линия превью (rubber band) и точка старта
-const previewLineMat = new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false });
-const previewLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
-const previewLine = new THREE.Line(previewLineGeo, previewLineMat);
+const previewLine = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+  new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false })
+);
 previewLine.renderOrder = 999;
 previewLine.visible = false;
 scene.add(previewLine);
 
-const previewDotMat = new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false });
-const previewStartDot = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 14), previewDotMat);
+const previewStartDot = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 14, 14),
+  new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false })
+);
 previewStartDot.renderOrder = 1000;
 previewStartDot.visible = false;
 scene.add(previewStartDot);
@@ -1412,7 +1527,7 @@ function dotRadiusForScene() {
 
 function projectToScreen(vec3) {
   const v = vec3.clone().project(camera);
-  if (v.z > 1) return null; // позади камеры
+  if (v.z > 1) return null;
   const rect = renderer.domElement.getBoundingClientRect();
   return {
     x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
@@ -1425,6 +1540,146 @@ function isPointClippedOut(pt) {
     if (pl.distanceToPoint(pt) < -0.5) return true;
   }
   return false;
+}
+
+function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
+  const cone = new THREE.Mesh(
+    new THREE.ConeGeometry(headLen * 0.15, headLen, 10),
+    new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false })
+  );
+  cone.quaternion.setFromUnitVectors(_upY, dirOut);
+  cone.position.copy(tipPoint).addScaledVector(dirOut, -headLen * 0.5);
+  cone.renderOrder = renderOrder;
+  return cone;
+}
+
+function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
+  const len = a.distanceTo(b);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([a, b]),
+    new THREE.LineBasicMaterial({ color: colorHex, depthTest: false })
+  );
+  line.renderOrder = renderOrderBase;
+  parentGroup.add(line);
+  if (len > 1) {
+    const dirAB = new THREE.Vector3().subVectors(b, a).normalize();
+    const headLen = Math.min(len * 0.32, Math.max(modelSize.length() * 0.011, 20));
+    parentGroup.add(createThinArrowTip(a, dirAB.clone().negate(), headLen, colorHex, renderOrderBase + 1));
+    parentGroup.add(createThinArrowTip(b, dirAB, headLen, colorHex, renderOrderBase + 1));
+  }
+  return len;
+}
+
+// 3D-габариты (Ш × В × Г) всего видимого изделия или выделенного объекта
+function clearBBoxDims() {
+  while (bboxGroup.children.length) {
+    const ch = bboxGroup.children.pop();
+    ch.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+  }
+  for (const l of bboxLabels) l.el.remove();
+  bboxLabels.length = 0;
+}
+
+function rebuildBBoxDims() {
+  clearBBoxDims();
+  if (!bboxDimsVisible) return;
+
+  let box;
+  if (selectedRecord) {
+    box = computeRecordWorldBox(selectedRecord);
+  } else {
+    box = new THREE.Box3();
+    for (const m of allMeshes) {
+      if (!m.geometry || !isObjectVisibleWorld(m)) continue;
+      m.updateWorldMatrix(true, false);
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      box.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld));
+    }
+  }
+  if (box.isEmpty()) return;
+
+  const sz = new THREE.Vector3();
+  box.getSize(sz);
+  const off = Math.max(Math.min(sz.length() * 0.04, 110), 28);
+  const col = 0x16a34a;
+  const grp = new THREE.Group();
+  const extMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.45, depthTest: false });
+
+  const addDimWithExt = (pA, pB, eA, eB, prefix) => {
+    const len = addDimensionLine(grp, pA, pB, col, 980);
+    const l1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eA, pA]), extMat);
+    const l2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eB, pB]), extMat);
+    grp.add(l1, l2);
+    const mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
+    const el = document.createElement('div');
+    el.className = 'ruler-label bbox-dim';
+    el.textContent = `${prefix} ${Math.round(len)} мм`;
+    rulerOverlay.appendChild(el);
+    bboxLabels.push({ pos: mid, el });
+  };
+
+  // Ширина (X) — спереди снизу
+  addDimWithExt(
+    new THREE.Vector3(box.min.x, box.min.y, box.max.z + off),
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z + off),
+    new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+    'Ш:'
+  );
+  // Высота (Y) — слева спереди
+  addDimWithExt(
+    new THREE.Vector3(box.min.x - off, box.min.y, box.max.z),
+    new THREE.Vector3(box.min.x - off, box.max.y, box.max.z),
+    new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+    new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+    'В:'
+  );
+  // Глубина (Z) — справа снизу
+  addDimWithExt(
+    new THREE.Vector3(box.max.x + off, box.min.y, box.min.z),
+    new THREE.Vector3(box.max.x + off, box.min.y, box.max.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+    'Г:'
+  );
+
+  bboxGroup.add(grp);
+  updateRulerLabelsPositions();
+}
+
+rulerBBoxBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  bboxDimsVisible = !bboxDimsVisible;
+  rulerBBoxBtn.classList.toggle('active', bboxDimsVisible);
+  rebuildBBoxDims();
+});
+
+// Расстояние «Между» двумя деталями (чистый просвет между их 3D-габаритами)
+function measureBetweenRecords(recA, recB) {
+  const bA = computeRecordWorldBox(recA);
+  const bB = computeRecordWorldBox(recB);
+  if (bA.isEmpty() || bB.isEmpty()) return;
+
+  // Ищем чистый зазор по каждой из 3 осей
+  const gapAxis = (minA, maxA, minB, maxB) => {
+    if (maxA <= minB) return { gap: minB - maxA, pA: maxA, pB: minB, overlap: false };
+    if (maxB <= minA) return { gap: minA - maxB, pA: minA, pB: maxB, overlap: false };
+    const mid = (Math.max(minA, minB) + Math.min(maxA, maxB)) * 0.5;
+    return { gap: 0, pA: mid, pB: mid, overlap: true };
+  };
+
+  const gx = gapAxis(bA.min.x, bA.max.x, bB.min.x, bB.max.x);
+  const gy = gapAxis(bA.min.y, bA.max.y, bB.min.y, bB.max.y);
+  const gz = gapAxis(bA.min.z, bA.max.z, bB.min.z, bB.max.z);
+
+  const ptA = new THREE.Vector3(gx.pA, gy.pA, gz.pA);
+  const ptB = new THREE.Vector3(gx.pB, gy.pB, gz.pB);
+  const dist = ptA.distanceTo(ptB);
+  if (dist < 0.5) {
+    rulerHudText.textContent = 'Детали соприкасаются (расстояние 0 мм)';
+    return;
+  }
+  addFixedMeasurement(ptA, ptB, 0x0284c7);
 }
 
 function updateLivePreview(endPt) {
@@ -1465,28 +1720,40 @@ function updateRulerLabelsPositions() {
       m.labelEl.style.display = 'none';
     }
   }
-  if (rulerActive && rulerStartPt && lastSnap) {
+  for (const bl of bboxLabels) {
+    const scr = projectToScreen(bl.pos);
+    if (scr) {
+      bl.el.style.left = `${scr.x}px`;
+      bl.el.style.top = `${scr.y - 12}px`;
+      bl.el.style.display = 'block';
+    } else {
+      bl.el.style.display = 'none';
+    }
+  }
+  if (rulerActive && rulerTool === 'points' && rulerStartPt && lastSnap) {
     updateLivePreview(applyOrthoIfShift(lastSnap.point));
   }
 }
 
 function clearRuler() {
+  const hadMeasurements = rulerMeasurements.length > 0 || !!rulerStartPt || !!betweenFirstRec;
   rulerStartPt = null;
+  betweenFirstRec = null;
   previewLine.visible = false;
   previewStartDot.visible = false;
   liveLabelEl.style.display = 'none';
   for (const m of rulerMeasurements) {
     rulerGroup.remove(m.group);
-    m.group.traverse((o) => {
-      o.geometry?.dispose();
-      o.material?.dispose();
-    });
+    m.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
     m.labelEl.remove();
   }
   rulerMeasurements.length = 0;
-  if (rulerActive) {
-    rulerHudText.textContent = 'Линейка: кликните по 1-й точке (магнит к углам и рёбрам)';
+  if (!hadMeasurements && bboxDimsVisible) {
+    bboxDimsVisible = false;
+    rulerBBoxBtn.classList.remove('active');
+    clearBBoxDims();
   }
+  if (rulerActive) setRulerTool(rulerTool);
 }
 
 document.getElementById('ruler-clear-btn').addEventListener('click', (e) => {
@@ -1494,39 +1761,9 @@ document.getElementById('ruler-clear-btn').addEventListener('click', (e) => {
   clearRuler();
 });
 
-const _upY = new THREE.Vector3(0, 1, 0);
-
-function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
-  const headRad = headLen * 0.15; // тонкая острая чертёжная стрелочка (1:6.6)
-  const coneGeo = new THREE.ConeGeometry(headRad, headLen, 10);
-  const coneMat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
-  const cone = new THREE.Mesh(coneGeo, coneMat);
-  cone.quaternion.setFromUnitVectors(_upY, dirOut);
-  // Остриё конуса упирается точно в tipPoint
-  cone.position.copy(tipPoint).addScaledVector(dirOut, -headLen * 0.5);
-  cone.renderOrder = renderOrder;
-  return cone;
-}
-
-function addFixedMeasurement(a, b) {
+function addFixedMeasurement(a, b, colorHex = 0xef4444) {
   const grp = new THREE.Group();
-  const len = a.distanceTo(b);
-  const colorHex = 0xef4444;
-
-  const lineGeo = new THREE.BufferGeometry().setFromPoints([a, b]);
-  const lineMat = new THREE.LineBasicMaterial({ color: colorHex, depthTest: false });
-  const line = new THREE.Line(lineGeo, lineMat);
-  line.renderOrder = 994;
-  grp.add(line);
-
-  if (len > 1) {
-    const dirAtoB = new THREE.Vector3().subVectors(b, a).normalize();
-    const dirBtoA = dirAtoB.clone().negate();
-    const headLen = Math.min(len * 0.32, Math.max(modelSize.length() * 0.011, 20));
-    grp.add(createThinArrowTip(a, dirBtoA, headLen, colorHex, 995));
-    grp.add(createThinArrowTip(b, dirAtoB, headLen, colorHex, 995));
-  }
-
+  const len = addDimensionLine(grp, a, b, colorHex, 994);
   rulerGroup.add(grp);
 
   const distMm = Math.round(len);
@@ -1540,7 +1777,7 @@ function addFixedMeasurement(a, b) {
   rulerOverlay.appendChild(labelEl);
 
   rulerMeasurements.push({ a: a.clone(), b: b.clone(), group: grp, labelEl });
-  rulerHudText.textContent = `Замер: ${distMm} мм  (ΔX: ${dx}, ΔY: ${dy}, ΔZ: ${dz})`;
+  rulerHudText.textContent = `Замер: ${distMm} мм (ΔX:${dx}, ΔY:${dy}, ΔZ:${dz})`;
   updateRulerLabelsPositions();
 }
 
@@ -1556,73 +1793,49 @@ function applyOrthoIfShift(pt) {
   return out;
 }
 
-const _snapA = new THREE.Vector3();
-const _snapB = new THREE.Vector3();
-const _snapMid = new THREE.Vector3();
-const _snapSeg = new THREE.Line3();
-const _snapClosest = new THREE.Vector3();
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const _snapA = new THREE.Vector3(), _snapB = new THREE.Vector3(), _snapMid = new THREE.Vector3();
+const _snapSeg = new THREE.Line3(), _snapClosest = new THREE.Vector3();
 
-function findMagneticSnap(clientX, clientY) {
+function raycastVisibleMeshes(clientX, clientY) {
   const rect = renderer.domElement.getBoundingClientRect();
   pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
   pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
+  const visibleMeshes = allMeshes.filter(isObjectVisibleWorld);
+  return raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
+}
 
-  const visibleMeshes = allMeshes.filter((m) => {
-    let cur = m;
-    while (cur) {
-      if (!cur.visible) return false;
-      cur = cur.parent;
-    }
-    return true;
-  });
-
-  const hits = raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
+function findMagneticSnap(clientX, clientY) {
+  const hits = raycastVisibleMeshes(clientX, clientY);
   const topHit = hits[0] || null;
-
-  let bestVertex = null;
-  let bestVertexDist = 18; // px
-  let bestMid = null;
-  let bestMidDist = 13; // px
-  let bestEdge = null;
-  let bestEdgeDist = 11; // px
+  let bestVertex = null, bestVertexDist = 18;
+  let bestMid = null, bestMidDist = 13;
+  let bestEdge = null, bestEdgeDist = 11;
 
   const checkSegment = (pA, pB, matWorld) => {
-    if (matWorld) {
-      _snapA.copy(pA).applyMatrix4(matWorld);
-      _snapB.copy(pB).applyMatrix4(matWorld);
-    } else {
-      _snapA.copy(pA);
-      _snapB.copy(pB);
-    }
+    if (matWorld) { _snapA.copy(pA).applyMatrix4(matWorld); _snapB.copy(pB).applyMatrix4(matWorld); }
+    else { _snapA.copy(pA); _snapB.copy(pB); }
     if (isPointClippedOut(_snapA) && isPointClippedOut(_snapB)) return;
 
-    // 1. Вершины (углы)
     for (const pt of [_snapA, _snapB]) {
       if (isPointClippedOut(pt)) continue;
       const scr = projectToScreen(pt);
       if (!scr) continue;
       const d = Math.hypot(scr.x - clientX, scr.y - clientY);
-      if (d < bestVertexDist) {
-        bestVertexDist = d;
-        bestVertex = { point: pt.clone(), kind: 'vertex', screenX: scr.x, screenY: scr.y };
-      }
+      if (d < bestVertexDist) { bestVertexDist = d; bestVertex = { point: pt.clone(), kind: 'vertex', screenX: scr.x, screenY: scr.y }; }
     }
 
-    // 2. Середина ребра
     _snapMid.addVectors(_snapA, _snapB).multiplyScalar(0.5);
     if (!isPointClippedOut(_snapMid)) {
       const scrM = projectToScreen(_snapMid);
       if (scrM) {
         const dM = Math.hypot(scrM.x - clientX, scrM.y - clientY);
-        if (dM < bestMidDist) {
-          bestMidDist = dM;
-          bestMid = { point: _snapMid.clone(), kind: 'mid', screenX: scrM.x, screenY: scrM.y };
-        }
+        if (dM < bestMidDist) { bestMidDist = dM; bestMid = { point: _snapMid.clone(), kind: 'mid', screenX: scrM.x, screenY: scrM.y }; }
       }
     }
 
-    // 3. Ближайшая точка на ребре (если есть точка пересечения с гранью)
     if (topHit) {
       _snapSeg.set(_snapA, _snapB);
       _snapSeg.closestPointToPoint(topHit.point, true, _snapClosest);
@@ -1630,45 +1843,32 @@ function findMagneticSnap(clientX, clientY) {
         const scrE = projectToScreen(_snapClosest);
         if (scrE) {
           const dE = Math.hypot(scrE.x - clientX, scrE.y - clientY);
-          if (dE < bestEdgeDist) {
-            bestEdgeDist = dE;
-            bestEdge = { point: _snapClosest.clone(), kind: 'edge', screenX: scrE.x, screenY: scrE.y };
-          }
+          if (dE < bestEdgeDist) { bestEdgeDist = dE; bestEdge = { point: _snapClosest.clone(), kind: 'edge', screenX: scrE.x, screenY: scrE.y }; }
         }
       }
     }
   };
 
-  // Проверяем реальные рёбра (EdgesGeometry) у 2 ближайших попавших под луч деталей
   const candidateMeshes = new Set();
-  for (let i = 0; i < Math.min(hits.length, 3); i++) {
-    candidateMeshes.add(hits[i].object);
-  }
+  for (let i = 0; i < Math.min(hits.length, 3); i++) candidateMeshes.add(hits[i].object);
+  const pA = new THREE.Vector3(), pB = new THREE.Vector3();
   for (const mesh of candidateMeshes) {
     const eGeo = mesh.userData.edgesGeo;
     if (!eGeo) continue;
     mesh.updateWorldMatrix(true, false);
     const pos = eGeo.attributes.position;
-    const pA = new THREE.Vector3();
-    const pB = new THREE.Vector3();
     for (let i = 0; i < pos.count; i += 2) {
-      pA.fromBufferAttribute(pos, i);
-      pB.fromBufferAttribute(pos, i + 1);
+      pA.fromBufferAttribute(pos, i); pB.fromBufferAttribute(pos, i + 1);
       checkSegment(pA, pB, mesh.matrixWorld);
     }
   }
-
-  // Также прилипаем к контурам активного разреза (чтобы удобно измерять прямо в разрезе!)
   for (const key of clipKeys) {
     const st = stencilCapState[key];
     if (!st || !st.outlineMesh || !st.outlineMesh.visible) continue;
     const pos = st.outlineMesh.geometry.attributes.position;
     if (!pos) continue;
-    const pA = new THREE.Vector3();
-    const pB = new THREE.Vector3();
     for (let i = 0; i < pos.count; i += 2) {
-      pA.fromBufferAttribute(pos, i);
-      pB.fromBufferAttribute(pos, i + 1);
+      pA.fromBufferAttribute(pos, i); pB.fromBufferAttribute(pos, i + 1);
       checkSegment(pA, pB, null);
     }
   }
@@ -1683,46 +1883,17 @@ function findMagneticSnap(clientX, clientY) {
   return null;
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Shift') {
-    shiftPressed = true;
-    updateOrthoBtnUI();
-  }
-  if (e.key === 'Escape' && rulerActive) {
-    if (rulerStartPt) {
-      rulerStartPt = null;
-      previewLine.visible = false;
-      previewStartDot.visible = false;
-      liveLabelEl.style.display = 'none';
-      rulerHudText.textContent = 'Линейка: кликните по 1-й точке (магнит к углам и рёбрам)';
-    } else {
-      btnRuler.click();
-    }
-  }
-});
-window.addEventListener('keyup', (e) => {
-  if (e.key === 'Shift') {
-    shiftPressed = false;
-    updateOrthoBtnUI();
-  }
-});
-
-// ===== КЛИКИ И НАВЕДЕНИЕ ПО МОДЕЛИ (АНИМАЦИЯ + МАГНИТНАЯ ЛИНЕЙКА) =====
-const raycaster = new THREE.Raycaster();
-const pointer = new THREE.Vector2();
+// ===== КЛИКИ, ДВОЙНОЙ КЛИК И КЛАВИАТУРА =====
 let downPos = null;
 
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (!rulerActive) {
+  if (!rulerActive || rulerTool !== 'points') {
     snapMarkerEl.style.display = 'none';
     return;
   }
   const snap = findMagneticSnap(e.clientX, e.clientY);
   lastSnap = snap;
-  if (!snap) {
-    snapMarkerEl.style.display = 'none';
-    return;
-  }
+  if (!snap) { snapMarkerEl.style.display = 'none'; return; }
   const pt = applyOrthoIfShift(snap.point);
   const scr = pt === snap.point ? { x: snap.screenX, y: snap.screenY } : projectToScreen(pt);
   if (scr) {
@@ -1731,33 +1902,62 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     snapMarkerEl.style.top = `${scr.y}px`;
     snapMarkerEl.style.display = 'block';
   }
-  if (rulerStartPt) {
-    updateLivePreview(pt);
-  }
+  if (rulerStartPt) updateLivePreview(pt);
 });
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   downPos = { x: e.clientX, y: e.clientY };
 });
 
+renderer.domElement.addEventListener('dblclick', (e) => {
+  if (rulerActive) return;
+  const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+  if (!hits.length) return;
+  const animRec = hits[0].object.userData.animRecord;
+  if (animRec) {
+    animRec.target = animRec.target > 0.5 ? 0 : 1;
+    showBanner(animRec.target ? 'Открываем элемент…' : 'Закрываем элемент…', 1200);
+    if (selectedRecord?.animRecord === animRec) {
+      document.getElementById('pc-anim').textContent = animRec.target > 0.5 ? 'Закрыть' : 'Открыть';
+    }
+  }
+});
+
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downPos) return;
   const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
   downPos = null;
-  if (moved > 6) return; // это было вращение, не клик
+  if (moved > 6) return;
 
   if (rulerActive) {
+    if (rulerTool === 'between') {
+      const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+      if (!hits.length) return;
+      const rec = hits[0].object.userData.nodeRecord;
+      if (!rec) return;
+      if (!betweenFirstRec) {
+        betweenFirstRec = rec;
+        applySelectionHighlight(rec);
+        rulerHudText.textContent = `1-я: «${rec.name}» • Кликните по 2-й детали`;
+      } else {
+        measureBetweenRecords(betweenFirstRec, rec);
+        betweenFirstRec = null;
+        clearSelectionHighlight();
+      }
+      return;
+    }
+
     const snap = findMagneticSnap(e.clientX, e.clientY);
     if (!snap) return;
     const pt = applyOrthoIfShift(snap.point);
-    const kindNames = { vertex: 'угол', mid: 'середина ребра', edge: 'ребро', face: 'поверхность' };
+    const kindNames = { vertex: 'угол', mid: 'середина', edge: 'ребро', face: 'грань' };
     if (!rulerStartPt) {
       rulerStartPt = pt.clone();
       const r = dotRadiusForScene();
       previewStartDot.scale.set(r, r, r);
       previewStartDot.position.copy(rulerStartPt);
       previewStartDot.visible = true;
-      rulerHudText.textContent = `Точка 1 (${kindNames[snap.kind]}) • Выберите 2-ю точку (Shift — строго по оси)`;
+      rulerHudText.textContent = `Точка 1 (${kindNames[snap.kind]}) • Выберите 2-ю точку`;
     } else {
       addFixedMeasurement(rulerStartPt, pt);
       rulerStartPt = null;
@@ -1768,28 +1968,37 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     return;
   }
 
-  const rect = renderer.domElement.getBoundingClientRect();
-  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-  raycaster.setFromCamera(pointer, camera);
-
-  const visibleMeshes = allMeshes.filter((m) => {
-    let cur = m;
-    while (cur) {
-      if (!cur.visible) return false;
-      cur = cur.parent;
-    }
-    return true;
-  });
-  const hits = raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
-  if (hits.length === 0) return;
-
-  // Клик по анимированной дверце или ящику
-  const animRec = hits[0].object.userData.animRecord;
-  if (animRec) {
-    animRec.target = animRec.target > 0.5 ? 0 : 1;
-    showBanner(animRec.target ? 'Открываем элемент…' : 'Закрываем элемент…', 1200);
+  // Выбор детали или блока кликом
+  const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+  if (!hits.length) {
+    selectRecord(null);
+    return;
   }
+  const partRec = hits[0].object.userData.nodeRecord;
+  if (!partRec) return;
+  const targetRec = selectMode === 'block' && partRec.blockRecord ? partRec.blockRecord : partRec;
+  selectRecord(targetRec);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Shift') { shiftPressed = true; updateOrthoBtnUI(); }
+  if (e.key === 'Escape') {
+    const helpBg = document.getElementById('help-modal-bg');
+    if (!helpBg.classList.contains('hidden')) { helpBg.classList.add('hidden'); return; }
+    if (rulerActive) {
+      if (rulerStartPt || betweenFirstRec) {
+        setRulerTool(rulerTool);
+      } else {
+        btnRuler.click();
+      }
+      return;
+    }
+    if (selectedRecord) { selectRecord(null); return; }
+    closeAllDockPopovers(null);
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Shift') { shiftPressed = false; updateOrthoBtnUI(); }
 });
 
 // ===== ПРИМЕНЕНИЕ АНИМАЦИИ =====
@@ -1803,62 +2012,164 @@ function updateAnimations(dt) {
     if (Math.abs(item.progress - item.target) < 0.001) continue;
     anyMoved = true;
     const speed = 2.1;
-    if (item.progress < item.target) {
-      item.progress = Math.min(item.target, item.progress + dt * speed);
-    } else {
-      item.progress = Math.max(item.target, item.progress - dt * speed);
-    }
+    item.progress = item.progress < item.target
+      ? Math.min(item.target, item.progress + dt * speed)
+      : Math.max(item.target, item.progress - dt * speed);
     const k = easeInOut(item.progress);
 
     if (item.type === 1) {
-      // Вращение вокруг произвольной оси (start -> end)
-      const angle = item.limitRad * k;
-      const q = new THREE.Quaternion().setFromAxisAngle(item.axisDir, angle);
+      const q = new THREE.Quaternion().setFromAxisAngle(item.axisDir, item.limitRad * k);
       const offset = item.start.clone().negate().applyQuaternion(q).add(item.start);
       item.group.position.copy(offset);
       item.group.quaternion.copy(q);
     } else if (item.type === 2) {
-      // Выдвижение ящика
       item.group.position.copy(item.slideVec).multiplyScalar(k);
     }
   }
-  // Если во время анимации включён разрез — обновляем контуры среза синхронно с движением дверцы
   if (anyMoved && renderer.clippingPlanes.length > 0 && window.__updateClipBounds) {
     window.__updateClipBounds();
   }
 }
 
-// ===== UI-ПАНЕЛЬ СОСТАВА И МАТЕРИАЛОВ =====
-function populateSidePanel(topGroups, matMap) {
+// ===== ПРОКАЧАННАЯ ПАНЕЛЬ «СОСТАВ» (ДЕРЕВО БЛОКОВ + ПОИСК + ФОКУС) =====
+let rootTreeRecords = [];
+
+function populateSidePanel(rootRecs, matMap) {
+  rootTreeRecords = rootRecs;
   const objContainer = document.getElementById('panel-objects');
   const matContainer = document.getElementById('panel-materials');
   objContainer.innerHTML = '';
   matContainer.innerHTML = '';
 
-  // Группируем одинаковые имена верхнего уровня, если их много (или показываем каждый)
-  topGroups.forEach(({ node, obj }) => {
-    const row = document.createElement('label');
+  function buildTreeDom(rec, container, depth = 0) {
+    // Пропускаем чисто служебные узлы, в которых только присадка без видимых деталей
+    const hasMeshes = collectRecordMeshes(rec).length > 0;
+    if (!hasMeshes) return null;
+
+    const itemWrap = document.createElement('div');
+    itemWrap.className = 'tree-item';
+
+    const row = document.createElement('div');
     row.className = 'tree-row';
+    rec.treeRowEl = row;
+
+    const visibleChildRecs = rec.children.filter((c) => collectRecordMeshes(c).length > 0);
+    let branchEl = null;
+    let expBtn = null;
+
+    if (visibleChildRecs.length > 0) {
+      expBtn = document.createElement('button');
+      expBtn.type = 'button';
+      expBtn.className = 'tree-expander';
+      expBtn.textContent = depth === 0 ? '▸' : '▾';
+      row.append(expBtn);
+    } else {
+      const spacer = document.createElement('span');
+      spacer.style.width = '18px';
+      spacer.style.flexShrink = '0';
+      row.append(spacer);
+    }
+
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = true;
+    rec.treeCheckbox = cb;
+    cb.addEventListener('click', (e) => e.stopPropagation());
     cb.addEventListener('change', () => {
-      obj.visible = cb.checked;
+      rec.obj.visible = cb.checked;
+      // Синхронизируем дочерние чекбоксы и меши
+      const syncKids = (r, v) => {
+        for (const m of r.meshes) m.visible = v;
+        for (const ch of r.children) {
+          ch.obj.visible = v;
+          if (ch.treeCheckbox) ch.treeCheckbox.checked = v;
+          syncKids(ch, v);
+        }
+      };
+      syncKids(rec, cb.checked);
+      checkAnyHidden();
       if (window.__updateClipBounds) window.__updateClipBounds();
+      if (bboxDimsVisible) rebuildBBoxDims();
     });
-    const span = document.createElement('span');
-    span.className = 'tree-label';
-    span.textContent = node.name || `Объект #${node.id}`;
-    span.title = span.textContent;
-    row.append(cb, span);
-    if (node.anim) {
+    row.append(cb);
+
+    if (rec.pos) {
+      const posSpan = document.createElement('span');
+      posSpan.className = 'tree-pos';
+      posSpan.textContent = `#${rec.pos}`;
+      row.append(posSpan);
+    }
+
+    const lbl = document.createElement('span');
+    lbl.className = 'tree-label';
+    lbl.textContent = rec.name;
+    lbl.title = rec.name;
+    row.append(lbl);
+
+    if (visibleChildRecs.length > 0) {
+      const cnt = document.createElement('span');
+      cnt.className = 'tree-badge';
+      cnt.textContent = visibleChildRecs.length;
+      row.append(cnt);
+    } else if (rec.animRecord && rec.obj.children.some((c) => c === rec.animRecord.group)) {
       const badge = document.createElement('span');
       badge.className = 'tree-badge';
-      badge.textContent = node.anim.type === 2 ? 'ящик' : 'дверь';
+      badge.textContent = rec.animRecord.type === 2 ? 'ящик' : 'дверь';
       row.append(badge);
     }
-    objContainer.append(row);
-  });
+
+    // Клик по строке: выделяем на сцене и плавно подводим камеру
+    row.addEventListener('click', () => {
+      selectRecord(rec);
+      focusCameraOnRecord(rec);
+    });
+
+    itemWrap.append(row);
+
+    if (visibleChildRecs.length > 0) {
+      branchEl = document.createElement('div');
+      branchEl.className = depth === 0 ? 'tree-branch collapsed' : 'tree-branch';
+      for (const ch of visibleChildRecs) buildTreeDom(ch, branchEl, depth + 1);
+      itemWrap.append(branchEl);
+
+      expBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const collapsed = branchEl.classList.toggle('collapsed');
+        expBtn.textContent = collapsed ? '▸' : '▾';
+      });
+    }
+
+    itemWrap.dataset.searchText = `${rec.pos || ''} ${rec.name || ''} ${rec.block || ''} ${rec.materialName || ''}`.toLowerCase();
+    rec.treeItemEl = itemWrap;
+    rec.treeBranchEl = branchEl;
+    rec.treeExpBtn = expBtn;
+    container.append(itemWrap);
+    return itemWrap;
+  }
+
+  for (const r of rootRecs) buildTreeDom(r, objContainer, 0);
+
+  // Вкладка «Материалы» (+ слой Присадка)
+  if (holeMeshes.length > 0) {
+    const hRow = document.createElement('label');
+    hRow.className = 'tree-row';
+    const hCb = document.createElement('input');
+    hCb.type = 'checkbox';
+    hCb.checked = showHoles;
+    hCb.id = 'mat-holes-cb';
+    hCb.addEventListener('change', () => setHolesVisible(hCb.checked));
+    const sw = document.createElement('span');
+    sw.className = 'tree-swatch';
+    sw.style.background = '#2563eb';
+    const sp = document.createElement('span');
+    sp.className = 'tree-label';
+    sp.textContent = 'Отверстия присадки';
+    const cnt = document.createElement('span');
+    cnt.className = 'tree-badge';
+    cnt.textContent = holeMeshes.length;
+    hRow.append(hCb, sw, sp, cnt);
+    matContainer.append(hRow);
+  }
 
   for (const mat of matMap.values()) {
     const row = document.createElement('label');
@@ -1866,13 +2177,16 @@ function populateSidePanel(topGroups, matMap) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.checked = true;
+    mat.userData.matCheckbox = cb;
     cb.addEventListener('change', () => {
       for (const m of mat.userData.meshes) m.visible = cb.checked;
+      checkAnyHidden();
       if (window.__updateClipBounds) window.__updateClipBounds();
+      if (bboxDimsVisible) rebuildBBoxDims();
     });
     const sw = document.createElement('span');
     sw.className = 'tree-swatch';
-    sw.style.background = '#' + mat.color.getHexString();
+    sw.style.background = mat.userData.baseColorHex;
     const span = document.createElement('span');
     span.className = 'tree-label';
     span.textContent = mat.userData.name;
@@ -1885,28 +2199,76 @@ function populateSidePanel(topGroups, matMap) {
   }
 }
 
-// ===== КНОПКИ УПРАВЛЕНИЯ =====
+// Поиск по дереву «Состав»
+document.getElementById('tree-search').addEventListener('input', (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  function filterRec(rec) {
+    if (!rec.treeItemEl) return false;
+    const selfMatch = !q || (rec.treeItemEl.dataset.searchText || '').includes(q);
+    let childMatch = false;
+    for (const ch of rec.children) {
+      if (filterRec(ch)) childMatch = true;
+    }
+    const visible = selfMatch || childMatch;
+    rec.treeItemEl.style.display = visible ? '' : 'none';
+    if (q && childMatch && rec.treeBranchEl) {
+      rec.treeBranchEl.classList.remove('collapsed');
+      if (rec.treeExpBtn) rec.treeExpBtn.textContent = '▾';
+    }
+    return visible;
+  }
+  for (const r of rootTreeRecords) filterRec(r);
+});
+
+// ===== КНОПКИ «ВИД», «ФОН», «СПРАВКА», «ЛИНЕЙКА», «СОСТАВ» =====
 document.getElementById('btn-fit').addEventListener('click', () => setCameraView('iso'));
-document.querySelectorAll('[data-view]').forEach((btn) => {
-  btn.addEventListener('click', () => setCameraView(btn.dataset.view));
-});
 
+btnViewPopDock.addEventListener('click', () => {
+  const willOpen = viewPopoverEl.classList.contains('hidden');
+  closeAllDockPopovers(willOpen ? viewPopoverEl : null);
+  viewPopoverEl.classList.toggle('hidden', !willOpen);
+  btnViewPopDock.classList.toggle('active', willOpen);
+});
+document.getElementById('btn-view-close').addEventListener('click', () => closeAllDockPopovers(null));
+
+btnBgPopDock.addEventListener('click', () => {
+  const willOpen = bgPopoverEl.classList.contains('hidden');
+  closeAllDockPopovers(willOpen ? bgPopoverEl : null);
+  bgPopoverEl.classList.toggle('hidden', !willOpen);
+  btnBgPopDock.classList.toggle('active', willOpen);
+});
+document.getElementById('btn-bg-close').addEventListener('click', () => closeAllDockPopovers(null));
+
+// Режимы внутри «Вид»
 const btnEdges = document.getElementById('btn-edges');
-btnEdges.classList.add('active');
-btnEdges.addEventListener('click', () => {
-  showEdges = !showEdges;
-  btnEdges.classList.toggle('active', showEdges);
-  for (const l of edgeLines) l.visible = showEdges;
-});
-
+const btnWireframe = document.getElementById('btn-wireframe');
 const btnXray = document.getElementById('btn-xray');
-let currentMatMap = null;
-btnXray.addEventListener('click', () => {
-  isXray = !isXray;
-  btnXray.classList.toggle('active', isXray);
+const btnTextures = document.getElementById('btn-textures');
+const btnHoles = document.getElementById('btn-holes');
+
+function updateEdgeStyle() {
+  if (isWireframe) {
+    edgeMaterial.color.set(isDark ? 0xcbd5e1 : 0x1f2937);
+    edgeMaterial.opacity = isDark ? 0.85 : 0.72;
+  } else if (isXray) {
+    edgeMaterial.color.set(isDark ? 0x94a3b8 : 0x1f2937);
+    edgeMaterial.opacity = isDark ? 0.55 : 0.42;
+  } else {
+    edgeMaterial.color.set(isDark ? 0x3b4758 : 0x1f2937);
+    edgeMaterial.opacity = isDark ? 0.52 : 0.28;
+  }
+  edgeMaterial.needsUpdate = true;
+}
+
+function refreshMaterialModes() {
   if (!currentMatMap) return;
   for (const mat of currentMatMap.values()) {
-    if (isXray) {
+    mat.wireframe = isWireframe;
+    if (isWireframe) {
+      mat.transparent = true;
+      mat.opacity = 0.08;
+      mat.depthWrite = false;
+    } else if (isXray) {
       mat.transparent = true;
       mat.opacity = 0.28;
       mat.depthWrite = false;
@@ -1915,10 +2277,80 @@ btnXray.addEventListener('click', () => {
       mat.opacity = mat.userData.origOpacity;
       mat.depthWrite = true;
     }
+    if (mat.userData.loadedTex) {
+      mat.map = showTextures ? mat.userData.loadedTex : null;
+      mat.color.copy(showTextures ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
+    }
     mat.needsUpdate = true;
   }
+  const effectiveEdges = showEdges || isWireframe;
+  for (const l of edgeLines) l.visible = effectiveEdges;
+  updateEdgeStyle();
+  if (window.__updateClipBounds) window.__updateClipBounds();
+}
+
+btnEdges.addEventListener('click', () => {
+  showEdges = !showEdges;
+  btnEdges.classList.toggle('active', showEdges);
+  refreshMaterialModes();
+});
+btnWireframe.addEventListener('click', () => {
+  isWireframe = !isWireframe;
+  btnWireframe.classList.toggle('active', isWireframe);
+  refreshMaterialModes();
+});
+btnXray.addEventListener('click', () => {
+  isXray = !isXray;
+  btnXray.classList.toggle('active', isXray);
+  refreshMaterialModes();
+});
+btnTextures.addEventListener('click', () => {
+  showTextures = !showTextures;
+  btnTextures.classList.toggle('active', showTextures);
+  refreshMaterialModes();
 });
 
+function setHolesVisible(val) {
+  showHoles = val;
+  btnHoles.classList.toggle('active', showHoles);
+  const cb = document.getElementById('mat-holes-cb');
+  if (cb) cb.checked = showHoles;
+  for (const hm of holeMeshes) hm.visible = showHoles;
+}
+btnHoles.addEventListener('click', () => setHolesVisible(!showHoles));
+
+// Свет и яркость
+document.querySelectorAll('[data-light]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-light]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    applyLightPreset(btn.dataset.light);
+  });
+});
+const slBrightness = document.getElementById('sl-brightness');
+const valBrightness = document.getElementById('val-brightness');
+slBrightness.addEventListener('input', () => {
+  const pct = Number(slBrightness.value);
+  valBrightness.textContent = `${pct}%`;
+  renderer.toneMappingExposure = pct / 100;
+});
+
+// 4 цвета фона
+document.querySelectorAll('[data-bg]').forEach((dot) => {
+  dot.addEventListener('click', () => {
+    const preset = BG_PRESETS[dot.dataset.bg];
+    if (!preset) return;
+    document.querySelectorAll('[data-bg]').forEach((d) => d.classList.remove('active'));
+    dot.classList.add('active');
+    scene.background = preset.color;
+    isDark = preset.dark;
+    document.body.classList.toggle('dark-theme', isDark);
+    updateEdgeStyle();
+    if (viewCubeUpdateTheme) viewCubeUpdateTheme(isDark);
+  });
+});
+
+// Анимация (все створки)
 const btnAnim = document.getElementById('btn-anim');
 btnAnim.addEventListener('click', () => {
   allOpen = !allOpen;
@@ -1927,6 +2359,7 @@ btnAnim.addEventListener('click', () => {
   for (const item of animatedItems) item.target = allOpen ? 1 : 0;
 });
 
+// Линейка
 const btnRuler = document.getElementById('btn-ruler');
 btnRuler.addEventListener('click', () => {
   rulerActive = !rulerActive;
@@ -1934,25 +2367,19 @@ btnRuler.addEventListener('click', () => {
   rulerHud.classList.toggle('hidden', !rulerActive);
   if (rulerActive) {
     statusBanner.classList.add('hidden');
-    rulerHudText.textContent = 'Магнитная линейка: наведите на угол (зелёный) или ребро (жёлтый)';
+    closeAllDockPopovers(null);
+    setRulerTool(rulerTool);
   } else {
     snapMarkerEl.style.display = 'none';
     rulerStartPt = null;
+    betweenFirstRec = null;
     previewLine.visible = false;
     previewStartDot.visible = false;
     liveLabelEl.style.display = 'none';
   }
 });
 
-document.getElementById('btn-theme').addEventListener('click', () => {
-  isDark = !isDark;
-  scene.background = isDark ? DARK_BG : LIGHT_BG;
-  document.body.classList.toggle('dark-theme', isDark);
-  edgeMaterial.color.set(isDark ? 0xffffff : 0x1f2937);
-  edgeMaterial.opacity = isDark ? 0.16 : 0.22;
-  if (viewCubeUpdateTheme) viewCubeUpdateTheme(isDark);
-});
-
+// Скриншот
 document.getElementById('btn-shot').addEventListener('click', () => {
   renderer.render(scene, camera);
   const a = document.createElement('a');
@@ -1962,6 +2389,7 @@ document.getElementById('btn-shot').addEventListener('click', () => {
   showBanner('Скриншот сохранён', 1800);
 });
 
+// Панель «Состав»
 const sidePanel = document.getElementById('side-panel');
 const btnPanel = document.getElementById('btn-panel');
 const viewCubeWrap = document.getElementById('viewcube-wrap');
@@ -1980,9 +2408,19 @@ document.querySelectorAll('.panel-tab').forEach((tab) => {
   tab.addEventListener('click', () => {
     document.querySelectorAll('.panel-tab').forEach((t) => t.classList.remove('active'));
     tab.classList.add('active');
-    document.getElementById('panel-objects').style.display = tab.dataset.tab === 'objects' ? '' : 'none';
-    document.getElementById('panel-materials').style.display = tab.dataset.tab === 'materials' ? '' : 'none';
+    const isObj = tab.dataset.tab === 'objects';
+    document.getElementById('panel-objects').style.display = isObj ? '' : 'none';
+    document.getElementById('panel-objects-tools').style.display = isObj ? '' : 'none';
+    document.getElementById('panel-materials').style.display = isObj ? 'none' : '';
   });
+});
+
+// Справка ?
+const helpModalBg = document.getElementById('help-modal-bg');
+document.getElementById('btn-help').addEventListener('click', () => helpModalBg.classList.remove('hidden'));
+document.getElementById('btn-help-close').addEventListener('click', () => helpModalBg.classList.add('hidden'));
+helpModalBg.addEventListener('click', (e) => {
+  if (e.target === helpModalBg) helpModalBg.classList.add('hidden');
 });
 
 window.addEventListener('resize', () => {
@@ -1991,26 +2429,19 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// ===== ЗАГРУЗКА КОНФИГА И СЦЕНЫ =====
+// ===== ИНИЦИАЛИЗАЦИЯ СЦЕНЫ =====
 async function init() {
   try {
-    const cfgUrl = viewerMode === 'static'
-      ? `${basePath}public-config.json?v=${Date.now()}`
-      : '/api/public-config';
-    const sceneUrl = viewerMode === 'static'
-      ? `${basePath}models/${encodeURIComponent(slug)}/scene.json?v=${Date.now()}`
-      : `/api/models/${encodeURIComponent(slug)}/scene`;
+    const cfgUrl = viewerMode === 'static' ? `${basePath}public-config.json?v=${Date.now()}` : '/api/public-config';
+    const sceneUrl = viewerMode === 'static' ? `${basePath}models/${encodeURIComponent(slug)}/scene.json?v=${Date.now()}` : `/api/models/${encodeURIComponent(slug)}/scene`;
     const [cfgRes, sceneRes] = await Promise.all([fetch(cfgUrl), fetch(sceneUrl)]);
     if (!sceneRes.ok) throw new Error('Не удалось загрузить 3D-модель');
 
     const config = await cfgRes.json();
     const sceneData = await sceneRes.json();
 
-    // Брендирование
     const brand = config.brand || {};
-    if (brand.accentColor) {
-      document.documentElement.style.setProperty('--accent', brand.accentColor);
-    }
+    if (brand.accentColor) document.documentElement.style.setProperty('--accent', brand.accentColor);
     const brandName = brand.name || '3D-просмотр';
     document.getElementById('brand-name').textContent = brandName;
     document.getElementById('brand-initials').textContent = brandName.slice(0, 2).toUpperCase();
@@ -2039,17 +2470,21 @@ async function init() {
 
     loaderText.textContent = 'Построение 3D-геометрии…';
     currentMatMap = createMaterialLibrary(sceneData.materials || [], config);
-    const topGroups = buildSceneTree(sceneData.nodes || [], currentMatMap, sceneData.furnMeshes || {});
+    const rootRecs = buildSceneTree(
+      sceneData.nodes || [],
+      currentMatMap,
+      sceneData.furnMeshes || {},
+      sceneData.furnHoles || {}
+    );
     centerModelAndShadow();
     if (window.__updateClipBounds) window.__updateClipBounds();
     setCameraView('iso', true);
-    populateSidePanel(topGroups, currentMatMap);
+    populateSidePanel(rootRecs, currentMatMap);
 
-    if (animatedItems.length > 0) {
-      btnAnim.style.display = 'inline-flex';
-      showBanner('Подсказка: вращайте пальцем/мышью, кликайте по дверцам для открытия', 4000);
-    }
+    if (animatedItems.length > 0) btnAnim.style.display = 'inline-flex';
+    if (holeMeshes.length > 0) btnHoles.style.display = 'inline-flex';
 
+    showBanner('Клик по детали — размеры и свойства • Двойной клик по дверце — открыть', 4200);
     loaderEl.classList.add('hidden');
   } catch (err) {
     loaderText.textContent = `Ошибка: ${err.message}`;
@@ -2066,7 +2501,7 @@ function animate() {
   controls.update();
   renderer.render(scene, camera);
   if (viewCubeRender) viewCubeRender();
-  if (rulerMeasurements.length > 0 || (rulerActive && rulerStartPt)) {
+  if (rulerMeasurements.length > 0 || bboxLabels.length > 0 || (rulerActive && rulerStartPt)) {
     updateRulerLabelsPositions();
   }
 }

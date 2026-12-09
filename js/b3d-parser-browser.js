@@ -424,18 +424,48 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
   }
 
   const furnMeshes = {};
+  const furnHoles = {};
   const furnListNode = getChild(body.root, 'FurnList');
   if (furnListNode) {
     for (const fNode of furnListNode.children) {
       const fastId = getVal(fNode, 'FastID', null);
+      if (fastId == null) continue;
+      const fidKey = String(fastId);
+
       const triBytes = getVal(fNode, 'TriData', null);
-      if (fastId == null || !(triBytes instanceof Uint8Array) || triBytes.length < 140) continue;
-      const groups = parseTriData(triBytes);
-      if (groups.length > 0) {
-        for (const g of groups) {
-          g.material = registerMaterial(g.material || getVal(fNode, 'Name', null), null);
+      if (triBytes instanceof Uint8Array && triBytes.length >= 140) {
+        const groups = parseTriData(triBytes);
+        if (groups.length > 0) {
+          for (const g of groups) {
+            g.material = registerMaterial(g.material || getVal(fNode, 'Name', null), null);
+          }
+          furnMeshes[fidKey] = groups;
         }
-        furnMeshes[String(fastId)] = groups;
+      }
+
+      const holesNode = getChild(fNode, 'Holes');
+      if (holesNode && holesNode.children.length > 0) {
+        const holes = [];
+        for (const h of holesNode.children) {
+          const r = Math.abs(getVal(h, 'Radius', 0));
+          const depth = Math.abs(getVal(h, 'Depth', 0));
+          if (r < 0.5 || depth < 1) continue;
+          holes.push({
+            p: [
+              Math.round(getVal(h, 'X', 0) * 10) / 10,
+              Math.round(getVal(h, 'Y', 0) * 10) / 10,
+              Math.round(getVal(h, 'Z', 0) * 10) / 10,
+            ],
+            d: [
+              Math.round(getVal(h, 'DirX', 0) * 1000) / 1000,
+              Math.round(getVal(h, 'DirY', 0) * 1000) / 1000,
+              Math.round(getVal(h, 'DirZ', 1) * 1000) / 1000,
+            ],
+            r: Math.round(r * 10) / 10,
+            depth: Math.round(depth * 10) / 10,
+          });
+        }
+        if (holes.length) furnHoles[fidKey] = holes;
       }
     }
   }
@@ -544,13 +574,48 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
     };
   }
 
-  function convertObj(objNode) {
+  function calcLoopsDims(loops, thick, texDir) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const lp of loops) {
+      for (const [x, y] of lp) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    const dx = Math.round((maxX - minX) * 10) / 10;
+    const dy = Math.round((maxY - minY) * 10) / 10;
+    const t = Math.round(Math.abs(thick) * 10) / 10;
+    if (texDir === 1) return [dx, dy, t];
+    if (texDir === 2) return [dy, dx, t];
+    return [Math.max(dx, dy), Math.min(dx, dy), t];
+  }
+
+  function parsePanelEdges(objNode) {
+    const edgesNode = getChild(objNode, 'Butts') || getChild(objNode, 'Edges');
+    if (!edgesNode || !edgesNode.children.length) return null;
+    const list = [];
+    for (const e of edgesNode.children) {
+      const mat = cleanName(getVal(e, 'Mat', getVal(e, 'Sign', '')));
+      const th = getVal(e, 'Thick', getVal(e, 'Thickness', 0));
+      if (mat || th) list.push({ mat: mat || 'Кромка', thick: Math.round(Math.abs(th) * 10) / 10 });
+    }
+    return list.length ? list : null;
+  }
+
+  let autoPosSeq = 1;
+
+  function convertObj(objNode, parentBlock = null) {
     const type = getVal(objNode, 'Type', 0);
     const vis = getVal(objNode, 'Vis', true);
     if (vis === false || SKIP_TYPES.has(type)) return null;
 
     const rawName = getVal(objNode, 'Name', '');
     const name = cleanName(rawName) || `Объект ${type}`;
+    const rawPos = getVal(objNode, 'ArtPos', getVal(objNode, 'Pos', ''));
+    const posStr = rawPos ? String(rawPos).trim() : '';
     const trans = parseTrans(objNode);
     const anim = parseAnim(objNode);
     if (anim) animCount++;
@@ -558,34 +623,60 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
     const rawMat = getVal(objNode, 'Mat', null);
     const colorInt = getVal(objNode, 'Color', null);
 
-    const out = { id: nextNodeId++, type, name, trans, anim, geom: null, children: [] };
+    const out = {
+      id: nextNodeId++,
+      type,
+      name,
+      pos: posStr || null,
+      block: parentBlock ? parentBlock.name : null,
+      blockPos: parentBlock ? parentBlock.pos : null,
+      trans,
+      anim,
+      geom: null,
+      holesFastId: null,
+      children: [],
+    };
 
     if (type === 4002 || type === 2004) {
       const thick = type === 4002 ? getVal(objNode, 'Thick', 16) : getVal(objNode, 'Thickness', 16);
       const loops = contourToLoops(parseContourBytes(getVal(objNode, 'Contour', null)));
       if (loops.length > 0 && Math.abs(thick) > 0.01) {
+        const texDir = getVal(objNode, 'TexDir', 0);
         out.geom = {
           kind: 'extrude',
           material: registerMaterial(rawMat, colorInt),
           thickness: Math.round(thick * 100) / 100,
-          texDir: getVal(objNode, 'TexDir', 0),
+          texDir,
           loops,
         };
-        if (type === 2004) {
-          const clipPlanes = parseClipPlanes(objNode);
-          if (clipPlanes) out.geom.clipPlanes = clipPlanes;
-        } else if (type === 4002) {
+        if (type === 4002) {
+          out.dims = calcLoopsDims(loops, thick, texDir);
+          const edges = parsePanelEdges(objNode);
+          if (edges) out.edges = edges;
           const { cuts, edgeSteps } = parsePanelCuts(objNode, loops, Math.abs(thick));
           if (cuts) out.geom.cuts = cuts;
           if (edgeSteps) out.geom.edgeSteps = edgeSteps;
+          if (!out.pos) out.pos = String(autoPosSeq++);
+        } else if (type === 2004) {
+          const sec = calcLoopsDims(loops, thick, 0);
+          out.dims = sec ? [Math.round(Math.abs(thick) * 10) / 10, sec[0], sec[1]] : null;
+          const clipPlanes = parseClipPlanes(objNode);
+          if (clipPlanes) out.geom.clipPlanes = clipPlanes;
+          if (!out.pos) out.pos = String(autoPosSeq++);
         }
         meshCount++;
       }
     } else if (type === 3001) {
       const fastId = getVal(objNode, 'FastID', null);
-      if (fastId != null && furnMeshes[String(fastId)]) {
-        out.geom = { kind: 'furnRef', fastId: String(fastId) };
-        meshCount++;
+      if (fastId != null) {
+        const fidKey = String(fastId);
+        if (furnMeshes[fidKey]) {
+          out.geom = { kind: 'furnRef', fastId: fidKey };
+          meshCount++;
+        }
+        if (furnHoles[fidKey]) {
+          out.holesFastId = fidKey;
+        }
       }
     } else if (type === 2001) {
       const contourLoops = contourToLoops(parseContourBytes(getVal(objNode, 'Contour', null)));
@@ -597,6 +688,7 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
           profile: contourLoops[0],
           path: trajPts,
         };
+        if (!out.pos) out.pos = String(autoPosSeq++);
         meshCount++;
       }
     } else if (type === 10000) {
@@ -610,22 +702,26 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
 
     const objsContainer = getChild(objNode, 'Objs');
     if (objsContainer) {
+      const nextBlock =
+        name && !['Анимация', 'Присадка', 'Присадки'].includes(name)
+          ? { name, pos: out.pos || null }
+          : parentBlock;
       for (const ch of objsContainer.children) {
         if (ch.key === 'Obj') {
-          const converted = convertObj(ch);
+          const converted = convertObj(ch, nextBlock);
           if (converted) out.children.push(converted);
         }
       }
     }
 
-    if (!out.geom && out.children.length === 0) return null;
+    if (!out.geom && !out.holesFastId && out.children.length === 0) return null;
     return out;
   }
 
   const rootChildren = [];
   for (const ch of modelNode.children) {
     if (ch.key === 'Obj') {
-      const converted = convertObj(ch);
+      const converted = convertObj(ch, null);
       if (converted) rootChildren.push(converted);
     }
   }
@@ -638,10 +734,12 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
       meshCount,
       animCount,
       materialCount: materialsMap.size,
+      holesTypesCount: Object.keys(furnHoles).length,
     },
     thumbnail: thumbnailBytes instanceof Uint8Array ? thumbnailBytes : null,
     materials: Array.from(materialsMap.values()),
     furnMeshes,
+    furnHoles,
     nodes: rootChildren,
   };
 }

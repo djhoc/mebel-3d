@@ -1,5 +1,19 @@
 [
   {
+    "slug": "lion-prihozhaya",
+    "title": "Лион Прихожая",
+    "note": "",
+    "author": "Администратор",
+    "originalFilename": "source.b3d",
+    "hasThumb": true,
+    "meshCount": 131,
+    "animCount": 5,
+    "materialCount": 17,
+    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/lion-prihozhaya/",
+    "createdAt": "2026-12-06T12:26:57.918Z",
+    "updatedAt": "2026-12-09T20:28:54.584Z"
+  },
+  {
     "slug": "vill-taurs-7fc8a5",
     "title": "Вилл таурс",
     "note": "",
@@ -12,19 +26,5 @@
     "publicUrl": "https://Djhoc.github.io/mebel-3d/m/vill-taurs-7fc8a5/",
     "createdAt": "2026-12-09T08:15:19.262Z",
     "updatedAt": "2026-12-09T08:15:19.262Z"
-  },
-  {
-    "slug": "lion-prihozhaya",
-    "title": "Лион Прихожая",
-    "note": "",
-    "author": "Администратор",
-    "originalFilename": "source.b3d",
-    "hasThumb": true,
-    "meshCount": 131,
-    "animCount": 5,
-    "materialCount": 17,
-    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/lion-prihozhaya/",
-    "createdAt": "2026-12-06T12:26:57.918Z",
-    "updatedAt": "2026-12-07T18:36:48.328Z"
   }
 ]

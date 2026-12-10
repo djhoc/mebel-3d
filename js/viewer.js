@@ -2532,16 +2532,30 @@ function updateEdgeStyle() {
 function refreshMaterialModes() {
   if (!currentMatMap) return;
   for (const mat of currentMatMap.values()) {
-    mat.wireframe = isWireframe;
+    const hasEdgeLines = (mat.userData.meshes || []).some((m) => Boolean(m.userData.edgesGeo));
+    mat.wireframe = false;
     if (isWireframe) {
-      mat.transparent = true;
-      mat.opacity = 0.08;
-      mat.depthWrite = false;
+      if (hasEdgeLines) {
+        // Чистый CAD-каркас без паутины диагоналей: рисуем только рёбра EdgesGeometry,
+        // а меши оставляем кликабельными для выбора детали и прилипания линейки
+        mat.colorWrite = false;
+        mat.depthWrite = false;
+        mat.transparent = true;
+        mat.opacity = 0;
+      } else {
+        // Фурнитура (ручки, крючки, опоры) остаётся мягким силуэтом
+        mat.colorWrite = true;
+        mat.depthWrite = false;
+        mat.transparent = true;
+        mat.opacity = 0.35;
+      }
     } else if (isXray) {
+      mat.colorWrite = true;
       mat.transparent = true;
       mat.opacity = 0.28;
       mat.depthWrite = false;
     } else {
+      mat.colorWrite = true;
       mat.transparent = mat.userData.origTransparent;
       mat.opacity = mat.userData.origOpacity;
       mat.depthWrite = true;
@@ -2551,6 +2565,9 @@ function refreshMaterialModes() {
       mat.color.copy(showTextures ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
     }
     mat.needsUpdate = true;
+  }
+  for (const m of allMeshes) {
+    m.castShadow = !isWireframe;
   }
   const effectiveEdges = showEdges || isWireframe;
   for (const l of edgeLines) l.visible = effectiveEdges;

@@ -8,7 +8,7 @@
   <meta property="og:description" content="Интерактивный 3D-просмотр проекта «Лион Прихожая»" />
   <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/lion-prihozhaya/thumb.png" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css?v=1796848132485" />
+  <link rel="stylesheet" href="../../css/style.css?v=1796926033390" />
   <script type="importmap">
     {
       "imports": {
@@ -26,11 +26,20 @@
 
   <div id="canvas-wrap"></div>
 
-  <!-- Видовой 3D-куб (ViewCube) + кнопка справки ? -->
+  <!-- Видовой 3D-куб (ViewCube) + компактные кнопки навигации одной рукой -->
   <div id="viewcube-wrap" class="viewcube-wrap" title="Кликните по грани или углу куба (или перетащите для вращения)">
     <button id="btn-fit" class="viewcube-home" type="button" title="Вписать в экран (3D изометрия)">⌂</button>
     <canvas id="viewcube-canvas"></canvas>
-    <button id="btn-help" class="help-fab" type="button" title="Справка по управлению">?</button>
+    <div class="nav-mini-rail">
+      <button id="btn-help" class="nav-mini-btn" type="button" title="Справка по управлению">?</button>
+      <button id="btn-pan-mode" class="nav-mini-btn" type="button" title="Режим перемещения одним пальцем (вверх/вниз/влево/вправо)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>
+        </svg>
+      </button>
+      <button id="btn-zoom-in" class="nav-mini-btn" type="button" title="Приблизить (можно удерживать)">+</button>
+      <button id="btn-zoom-out" class="nav-mini-btn" type="button" title="Отдалить (можно удерживать)">−</button>
+    </div>
   </div>
 
   <!-- Верхняя панель -->
@@ -211,6 +220,7 @@
         <div><b>Вращение:</b> левая кнопка мыши (или 1 палец на экране)</div>
         <div><b>Сдвиг:</b> правая кнопка мыши (или 2 пальца)</div>
         <div><b>Масштаб:</b> колёсико мыши (или щипок 2 пальцами)</div>
+        <div><b>Одной рукой на телефоне:</b> кнопка со стрелками под кубом включает сдвиг модели <b>одним пальцем</b> (вверх/вниз/влево/вправо), а <b>+ / −</b> плавно приближают и отдаляют</div>
         <div><b>Клик по детали:</b> подсветка, размеры, материал, «Скрыть / Изолировать / Приблизить»</div>
         <div><b>Двойной клик по дверце/ящику:</b> открыть или закрыть элемент</div>
         <div><b>Видовой куб:</b> клик по грани или углу — плавный перелёт; домик ⌂ — вписать</div>
@@ -231,6 +241,6 @@
     <button class="dock-btn" id="btn-shot" title="Сохранить скриншот">Фото</button>
   </nav>
 
-  <script type="module" src="../../js/viewer.js?v=1796848132485"></script>
+  <script type="module" src="../../js/viewer.js?v=1796926033390"></script>
 </body>
 </html>

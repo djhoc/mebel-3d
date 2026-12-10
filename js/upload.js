@@ -202,7 +202,12 @@ function buildStaticModelHtml(meta) {
   <div id="viewcube-wrap" class="viewcube-wrap" title="Кликните по грани или углу куба (или перетащите для вращения)">
     <button id="btn-fit" class="viewcube-home" type="button" title="Вписать в экран (3D изометрия)">⌂</button>
     <canvas id="viewcube-canvas"></canvas>
-    <button id="btn-help" class="help-fab" type="button" title="Справка по управлению">?</button>
+    <div class="nav-mini-rail">
+      <button id="btn-help" class="nav-mini-btn" type="button" title="Справка по управлению">?</button>
+      <button id="btn-pan-mode" class="nav-mini-btn" type="button" title="Режим перемещения одним пальцем (вверх/вниз/влево/вправо)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button>
+      <button id="btn-zoom-in" class="nav-mini-btn" type="button" title="Приблизить">+</button>
+      <button id="btn-zoom-out" class="nav-mini-btn" type="button" title="Отдалить">−</button>
+    </div>
   </div>
   <header class="topbar">
     <div class="brand-card"><div class="brand-dot" id="brand-initials">3D</div><div class="brand-meta"><div class="brand-title" id="model-title">Загрузка…</div><div class="brand-sub" id="brand-name">3D-просмотр проекта</div></div></div>

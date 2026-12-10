@@ -75,6 +75,17 @@
       "color": "#c5c9d1",
       "roughness": 0.55,
       "metalness": 0.15
+    },
+    "Стекло": {
+      "color": "#cfe4f5",
+      "roughness": 0.08,
+      "metalness": 0.12,
+      "opacity": 0.28
+    },
+    "Зеркало": {
+      "color": "#dce4ec",
+      "roughness": 0.06,
+      "metalness": 0.88
     }
   },
   "github": {

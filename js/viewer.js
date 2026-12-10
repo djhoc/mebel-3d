@@ -190,7 +190,37 @@ function pointInPolygon(pt, poly) {
   return inside;
 }
 
-function buildExtrudeGeometry(loops, thickness, clipPlanes) {
+function applyPlanarUV(geo, texDir = 0, tileMm = 760) {
+  geo.computeVertexNormals();
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const swap = texDir === 2;
+  if (geo.attributes.uv) {
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const u = uv.getX(i) / tileMm;
+      const v = uv.getY(i) / tileMm;
+      if (swap) uv.setXY(i, v, u);
+      else uv.setXY(i, u, v);
+    }
+    uv.needsUpdate = true;
+    return;
+  }
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const nx = Math.abs(norm.getX(i)), ny = Math.abs(norm.getY(i)), nz = Math.abs(norm.getZ(i));
+    let u, v;
+    if (nz >= nx && nz >= ny) { u = x / tileMm; v = y / tileMm; }
+    else if (nx >= ny) { u = z / tileMm; v = y / tileMm; }
+    else { u = x / tileMm; v = z / tileMm; }
+    uvs[i * 2] = swap ? v : u;
+    uvs[i * 2 + 1] = swap ? u : v;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+function buildExtrudeGeometry(loops, thickness, clipPlanes, texDir = 0) {
   if (!loops || loops.length === 0) return null;
   const absThick = Math.abs(thickness);
   if (absThick < 0.01) return null;
@@ -258,15 +288,11 @@ function buildExtrudeGeometry(loops, thickness, clipPlanes) {
     pos.needsUpdate = true;
   }
 
-  const uv = geo.attributes.uv;
-  if (uv) {
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 1000, uv.getY(i) / 1000);
-  }
-  geo.computeVertexNormals();
+  applyPlanarUV(geo, texDir);
   return geo;
 }
 
-function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
+function buildFilletedPanelGeometry(loops, thickness, edgeSteps, texDir = 0) {
   const step = edgeSteps[0];
   const absThick = Math.abs(thickness);
   const d = Math.min(Math.max(step.depth, 2), absThick - 1.5);
@@ -328,7 +354,7 @@ function buildFilletedPanelGeometry(loops, thickness, edgeSteps) {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.computeVertexNormals();
+  applyPlanarUV(geo, texDir);
   return geo;
 }
 
@@ -389,7 +415,7 @@ function buildSweepGeometry(profilePts, pathPts) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.computeVertexNormals();
+  applyPlanarUV(geo, 0);
   return geo;
 }
 
@@ -461,13 +487,46 @@ function createMaterialLibrary(sceneMaterials, config) {
   const presets = config.materialColors || {};
   const textures = config.textures || [];
 
+  const sortedPresets = Object.entries(presets)
+    .filter(([k]) => k !== 'DEFAULT')
+    .sort((a, b) => b[0].length - a[0].length);
+
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 4);
+
+  function findBestTexture(nameLower, artLower) {
+    let best = null;
+    let bestScore = 0;
+    for (const t of textures) {
+      const tokens = [t.stem || ''];
+      if (t.tags) {
+        for (const part of String(t.tags).split(/[,;]+/)) {
+          const clean = part.trim().toLowerCase();
+          if (clean) tokens.push(clean);
+        }
+      }
+      for (const tok of tokens) {
+        if (tok.length < 2) continue;
+        let score = 0;
+        if (artLower && (artLower === tok || artLower.includes(tok) || (artLower.length >= 3 && tok.includes(artLower)))) {
+          score = tok.length * 2 + (artLower === tok ? 50 : 10);
+        } else if (nameLower && (nameLower === tok || nameLower.includes(tok))) {
+          score = tok.length + (nameLower === tok ? 40 : 0);
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = t;
+        }
+      }
+    }
+    return best;
+  }
+
   for (const m of sceneMaterials) {
     const nameLower = (m.name || '').toLowerCase();
     const artLower = (m.article || '').toLowerCase();
 
     let preset = null;
-    for (const [key, val] of Object.entries(presets)) {
-      if (key === 'DEFAULT') continue;
+    for (const [key, val] of sortedPresets) {
       if (nameLower.includes(key.toLowerCase()) || artLower.includes(key.toLowerCase())) {
         preset = val;
         break;
@@ -497,11 +556,7 @@ function createMaterialLibrary(sceneMaterials, config) {
       matOpts.emissiveIntensity = 0.25;
     }
 
-    const texMatch = textures.find(
-      (t) =>
-        (artLower && artLower.length >= 3 && (t.stem === artLower || t.stem.includes(artLower) || artLower.includes(t.stem))) ||
-        (nameLower.length >= 4 && (t.stem === nameLower || nameLower.includes(t.stem)))
-    );
+    const texMatch = findBestTexture(nameLower, artLower);
 
     let loadedTex = null;
     if (texMatch) {
@@ -510,8 +565,10 @@ function createMaterialLibrary(sceneMaterials, config) {
       loadedTex.wrapS = THREE.RepeatWrapping;
       loadedTex.wrapT = THREE.RepeatWrapping;
       loadedTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTex.anisotropy = maxAniso;
       matOpts.map = loadedTex;
       matOpts.color = new THREE.Color('#ffffff');
+      matOpts.roughness = Math.max(matOpts.roughness, 0.58);
     }
 
     const mat = new THREE.MeshStandardMaterial(matOpts);
@@ -662,8 +719,8 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
         const mat = matMap.get(node.geom.material) || matMap.values().next().value;
         const geo =
           node.geom.edgeSteps && node.geom.edgeSteps.length > 0
-            ? buildFilletedPanelGeometry(node.geom.loops, node.geom.thickness, node.geom.edgeSteps)
-            : buildExtrudeGeometry(node.geom.loops, node.geom.thickness, node.geom.clipPlanes);
+            ? buildFilletedPanelGeometry(node.geom.loops, node.geom.thickness, node.geom.edgeSteps, node.geom.texDir || 0)
+            : buildExtrudeGeometry(node.geom.loops, node.geom.thickness, node.geom.clipPlanes, node.geom.texDir || 0);
         if (geo) {
           const mesh = new THREE.Mesh(geo, mat);
           registerMesh(mesh, mat);

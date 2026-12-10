@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Вилл таурс — Мебельная мастерская 52</title>
+  <meta property="og:title" content="Вилл таурс" />
+  <meta property="og:description" content="Интерактивный 3D-просмотр проекта «Вилл таурс»" />
+  <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/vill-taurs-a7c7fd/thumb.png" />
+  <meta property="og:type" content="website" />
+  <link rel="stylesheet" href="../../css/style.css?v=1796886251603" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body class="viewer-body" data-slug="vill-taurs-a7c7fd" data-mode="static" data-base="../../">
+  <div id="loader" class="loader-overlay"><div class="spinner"></div><div id="loader-text" style="font-weight:600;color:#374151">Загрузка 3D-модели…</div></div>
+  <div id="canvas-wrap"></div>
+  <div id="viewcube-wrap" class="viewcube-wrap" title="Кликните по грани или углу куба (или перетащите для вращения)">
+    <button id="btn-fit" class="viewcube-home" type="button" title="Вписать в экран (3D изометрия)">⌂</button>
+    <canvas id="viewcube-canvas"></canvas>
+    <button id="btn-help" class="help-fab" type="button" title="Справка по управлению">?</button>
+  </div>
+  <header class="topbar">
+    <div class="brand-card"><div class="brand-dot" id="brand-initials">3D</div><div class="brand-meta"><div class="brand-title" id="model-title">Загрузка…</div><div class="brand-sub" id="brand-name">3D-просмотр проекта</div></div></div>
+    <div class="top-actions" id="top-actions"><a id="btn-contact" class="pill-btn primary" href="#" target="_blank" rel="noopener" style="display:none"><span>Связаться</span></a><button id="btn-panel" class="pill-btn" title="Состав, поиск и материалы"><span>Состав</span></button></div>
+  </header>
+  <button id="btn-show-all" class="show-all-fab hidden" type="button">Показать все</button>
+  <div id="status-banner" class="status-banner hidden"></div>
+  <div id="note-box" class="note-box hidden"></div>
+  <section id="part-card" class="part-card hidden">
+    <div class="part-card-head"><div style="min-width:0"><div class="part-card-title"><span id="pc-pos" class="part-pos-badge" style="display:none"></span><span id="pc-name">Деталь</span></div><div id="pc-block" class="part-card-block" style="display:none"></div></div><button id="pc-close" class="panel-close" type="button" title="Снять выделение (Esc)">×</button></div>
+    <div class="part-kv">
+      <div class="part-kv-row"><span class="part-kv-label">Материал</span><span class="part-kv-val"><span id="pc-swatch" class="tree-swatch"></span><span id="pc-mat">—</span></span></div>
+      <div class="part-kv-row"><span class="part-kv-label">Габариты</span><span class="part-kv-val" id="pc-dims">—</span></div>
+      <div class="part-kv-row" id="pc-edges-row" style="display:none"><span class="part-kv-label">Кромка</span><span class="part-kv-val" id="pc-edges">—</span></div>
+    </div>
+    <div class="part-card-actions"><button id="pc-hide" class="mini-btn" type="button">Скрыть</button><button id="pc-isolate" class="mini-btn" type="button">Изолировать</button><button id="pc-zoom" class="mini-btn primary" type="button">Приблизить</button><button id="pc-anim" class="mini-btn" type="button" style="display:none">Открыть</button></div>
+  </section>
+  <section id="view-popover" class="dock-popover hidden">
+    <div class="pop-title"><span>Отображение</span><button id="btn-view-close" class="panel-close" type="button">×</button></div>
+    <div class="chip-row"><button class="chip-btn active" id="btn-edges" type="button">Контуры</button><button class="chip-btn" id="btn-wireframe" type="button">Каркас</button><button class="chip-btn" id="btn-xray" type="button">Прозрачно</button><button class="chip-btn active" id="btn-textures" type="button">Текстуры</button><button class="chip-btn" id="btn-holes" type="button" style="display:none">Присадка</button></div>
+    <div class="pop-title" style="margin-top:2px"><span>Освещение</span></div>
+    <div class="chip-row"><button class="chip-btn" data-light="soft" type="button">Мягкий</button><button class="chip-btn active" data-light="studio" type="button">Студийный</button><button class="chip-btn" data-light="contrast" type="button">Контрастный</button></div>
+    <div class="light-slider-row"><span>Яркость</span><input id="sl-brightness" type="range" min="60" max="170" value="108" /><span id="val-brightness">108%</span></div>
+  </section>
+  <section id="bg-popover" class="dock-popover compact hidden">
+    <div class="pop-title"><span>Цвет фона</span><button id="btn-bg-close" class="panel-close" type="button">×</button></div>
+    <div class="bg-swatches"><button class="bg-dot" data-bg="white" title="Белый" style="background:#f8fafc"></button><button class="bg-dot active" data-bg="gray" title="Серый" style="background:#e3e7ee"></button><button class="bg-dot" data-bg="blue" title="Голубой" style="background:#d9e8f7"></button><button class="bg-dot" data-bg="dark" title="Чёрный (тёмная тема)" style="background:#181c24"></button></div>
+  </section>
+  <section id="clip-panel" class="clip-panel hidden">
+    <div class="clip-head"><span>Разрез модели</span><div style="display:flex;gap:6px;align-items:center"><button id="btn-clip-reset" class="clip-reset" type="button">Сбросить</button><button id="btn-clip-close" class="panel-close" type="button" title="Закрыть">×</button></div></div>
+    <div class="clip-axis"><div class="clip-axis-head"><span>Ось X (слева — справа)</span><span id="clip-x-val">0 — 100%</span></div><div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-x-fill"></div><input id="clip-x-min" type="range" min="0" max="1000" value="0" /><input id="clip-x-max" type="range" min="0" max="1000" value="1000" /></div></div>
+    <div class="clip-axis"><div class="clip-axis-head"><span>Ось Y (снизу — сверху)</span><span id="clip-y-val">0 — 100%</span></div><div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-y-fill"></div><input id="clip-y-min" type="range" min="0" max="1000" value="0" /><input id="clip-y-max" type="range" min="0" max="1000" value="1000" /></div></div>
+    <div class="clip-axis"><div class="clip-axis-head"><span>Ось Z (сзади — спереди)</span><span id="clip-z-val">0 — 100%</span></div><div class="dual-range"><div class="dual-track"></div><div class="dual-fill" id="clip-z-fill"></div><input id="clip-z-min" type="range" min="0" max="1000" value="0" /><input id="clip-z-max" type="range" min="0" max="1000" value="1000" /></div></div>
+  </section>
+  <aside id="side-panel" class="side-panel hidden">
+    <div class="panel-header"><div class="panel-tabs"><button class="panel-tab active" data-tab="objects">Состав</button><button class="panel-tab" data-tab="materials">Материалы</button></div><button id="btn-close-panel" class="panel-close" title="Закрыть">×</button></div>
+    <div class="panel-tools" id="panel-objects-tools"><input id="tree-search" class="panel-search" type="search" placeholder="Поиск по позиции (12) или названию…" /><div class="seg-switch"><button class="seg-btn active" id="mode-part-btn" type="button">Клик: Деталь</button><button class="seg-btn" id="mode-block-btn" type="button">Клик: Блок</button><button class="seg-btn" id="panel-show-all-btn" type="button" style="flex:0.75">Все</button></div></div>
+    <div class="panel-body" id="panel-objects"></div>
+    <div class="panel-body" id="panel-materials" style="display:none"></div>
+  </aside>
+  <div id="help-modal-bg" class="help-modal-bg hidden"><div class="help-modal"><h3><span>Управление 3D-просмотрщиком</span><button id="btn-help-close" class="panel-close" type="button">×</button></h3><div class="help-list"><div><b>Вращение:</b> левая кнопка мыши (или 1 палец на экране)</div><div><b>Сдвиг:</b> правая кнопка мыши (или 2 пальца)</div><div><b>Масштаб:</b> колёсико мыши (или щипок 2 пальцами)</div><div><b>Клик по детали:</b> подсветка, размеры, материал, «Скрыть / Изолировать / Приблизить»</div><div><b>Двойной клик по дверце/ящику:</b> открыть или закрыть элемент</div><div><b>Видовой куб:</b> клик по грани или углу — плавный перелёт; домик ⌂ — вписать</div><div><b>Линейка:</b> «По точкам» (магнит к углам), «По осям» (Shift), «Между» (расстояние между деталями), «Габариты» (Ш × В × Г)</div><div><b>Esc:</b> снять выделение или закрыть активный инструмент</div></div></div></div>
+  <nav class="dock"><button class="dock-btn" id="btn-anim" style="display:none">Открыть</button><button class="dock-btn" id="btn-view-pop">Вид</button><button class="dock-btn" id="btn-clip">Разрез</button><button class="dock-btn" id="btn-ruler">Линейка</button><div class="dock-sep"></div><button class="dock-btn" id="btn-bg-pop">Фон</button><button class="dock-btn" id="btn-shot">Фото</button></nav>
+  <script type="module" src="../../js/viewer.js?v=1796886251603"></script>
+</body>
+</html>

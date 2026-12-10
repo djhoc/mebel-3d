@@ -41,6 +41,75 @@ const BG_PRESETS = {
 };
 scene.background = BG_PRESETS.gray.color;
 
+// Тёмный фон с деликатным повторяющимся логотипом-водяным знаком
+let darkWmImg = null;
+let darkBgCanvas = null;
+let darkBgTexture = null;
+
+function rebuildDarkBgTexture() {
+  if (!darkWmImg || !darkWmImg.complete || !darkWmImg.naturalWidth) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(320, Math.round(window.innerWidth * dpr));
+  const h = Math.max(320, Math.round(window.innerHeight * dpr));
+  if (!darkBgCanvas) darkBgCanvas = document.createElement('canvas');
+  darkBgCanvas.width = w;
+  darkBgCanvas.height = h;
+  const ctx = darkBgCanvas.getContext('2d');
+
+  // Глубокий графитовый фон с мягкой виньеткой
+  const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, w * 0.08, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+  grad.addColorStop(0, '#1d222c');
+  grad.addColorStop(1, '#14171f');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Шахматная сетка из логотипов под лёгким углом (деликатно, не бросается в глаза)
+  const logoW = 148 * dpr;
+  const logoH = logoW * (darkWmImg.naturalHeight / darkWmImg.naturalWidth);
+  const stepX = 235 * dpr;
+  const stepY = 165 * dpr;
+  const angle = (-15 * Math.PI) / 180;
+
+  ctx.save();
+  ctx.globalAlpha = 0.068;
+  const cols = Math.ceil(w / stepX) + 3;
+  const rows = Math.ceil(h / stepY) + 3;
+  for (let row = -1; row < rows; row++) {
+    const xShift = (row & 1) ? stepX * 0.5 : 0;
+    for (let col = -1; col < cols; col++) {
+      const cx = col * stepX + xShift;
+      const cy = row * stepY;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.drawImage(darkWmImg, -logoW * 0.5, -logoH * 0.5, logoW, logoH);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+
+  if (!darkBgTexture) {
+    darkBgTexture = new THREE.CanvasTexture(darkBgCanvas);
+    darkBgTexture.colorSpace = THREE.SRGBColorSpace;
+  } else {
+    darkBgTexture.needsUpdate = true;
+  }
+  return darkBgTexture;
+}
+
+{
+  const wmImg = new Image();
+  wmImg.crossOrigin = 'anonymous';
+  wmImg.onload = () => {
+    darkWmImg = wmImg;
+    if (isDark) {
+      const tex = rebuildDarkBgTexture();
+      if (tex) scene.background = tex;
+    }
+  };
+  wmImg.src = viewerMode === 'static' ? `${basePath}img/dark-watermark.png` : '/img/dark-watermark.png';
+}
+
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.55;
@@ -1444,7 +1513,163 @@ scene.add(rulerGroup);
 
 const bboxGroup = new THREE.Group();
 scene.add(bboxGroup);
-const bboxLabels = []; // [{ pos: Vector3, el }]
+const cadDimLabels = []; // 3D-надписи размеров прямо на размерных линиях (как в БАЗИС/CAD)
+
+const DIM_THEMES = {
+  teal: { light: '#0f766e', dark: '#2dd4bf', lightHex: 0x0f766e, darkHex: 0x2dd4bf },
+  blue: { light: '#0284c7', dark: '#38bdf8', lightHex: 0x0284c7, darkHex: 0x38bdf8 },
+  red:  { light: '#dc2626', dark: '#f87171', lightHex: 0xdc2626, darkHex: 0xf87171 },
+};
+
+function getDimColorHex(themeKey) {
+  const th = DIM_THEMES[themeKey] || DIM_THEMES.teal;
+  return isDark ? th.darkHex : th.lightHex;
+}
+
+function getDimColorCss(themeKey) {
+  const th = DIM_THEMES[themeKey] || DIM_THEMES.teal;
+  return isDark ? th.dark : th.light;
+}
+
+function drawCadLabelCanvas(canvas, text, themeKey) {
+  const ctx = canvas.getContext('2d');
+  const fontPx = 84;
+  const padX = 28;
+  const h = 124;
+  const fontSpec = `600 ${fontPx}px "Bahnschrift", "Roboto Condensed", "Arial Narrow", "Segoe UI", sans-serif`;
+  ctx.font = fontSpec;
+  const w = Math.max(96, Math.ceil(ctx.measureText(text).width * 0.88) + padX * 2);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.save();
+  ctx.translate(w * 0.5, h * 0.54);
+  ctx.scale(0.88, 1);
+  ctx.font = fontSpec;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = isDark ? 'rgba(18, 22, 30, 0.82)' : 'rgba(255, 255, 255, 0.88)';
+  ctx.strokeText(text, 0, 0);
+  ctx.fillStyle = getDimColorCss(themeKey);
+  ctx.fillText(text, 0, 0);
+  ctx.restore();
+  return w / h;
+}
+
+function createCadDimLabel(parentGroup, a, b, text, themeKey = 'teal', renderOrder = 996) {
+  const canvas = document.createElement('canvas');
+  const aspect = drawCadLabelCanvas(canvas, text, themeKey);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+
+  const geo = new THREE.PlaneGeometry(aspect, 1);
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = renderOrder;
+  mesh.frustumCulled = false;
+  parentGroup.add(mesh);
+
+  const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  if (len > 1e-5) dir.divideScalar(len);
+  else dir.set(1, 0, 0);
+
+  const item = { mesh, a: a.clone(), b: b.clone(), mid, axis: dir, len, text, themeKey, canvas, tex, parentGroup };
+  cadDimLabels.push(item);
+  return item;
+}
+
+function disposeCadDimLabelsInGroup(targetGroup) {
+  for (let i = cadDimLabels.length - 1; i >= 0; i--) {
+    if (cadDimLabels[i].parentGroup === targetGroup) {
+      cadDimLabels[i].tex.dispose();
+      cadDimLabels.splice(i, 1);
+    }
+  }
+}
+
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _viewDir = new THREE.Vector3();
+const _xAxis = new THREE.Vector3();
+const _yAxis = new THREE.Vector3();
+const _zAxis = new THREE.Vector3();
+const _basisMat = new THREE.Matrix4();
+
+function updateCadDimLabels() {
+  if (cadDimLabels.length === 0) return;
+  camera.updateMatrixWorld();
+  camera.matrixWorld.extractBasis(_camRight, _camUp, _camFwd);
+
+  for (const item of cadDimLabels) {
+    _viewDir.subVectors(camera.position, item.mid);
+    const dist = _viewDir.length();
+    if (dist < 1e-3) continue;
+    _viewDir.divideScalar(dist);
+
+    // Ориентируем ось текста вдоль размерной линии: всегда слева направо,
+    // а для почти вертикальных линий — снизу вверх (как в БАЗИС и по ГОСТ)
+    _xAxis.copy(item.axis);
+    const sx = _xAxis.dot(_camRight);
+    const sy = _xAxis.dot(_camUp);
+    if (sx < -0.18 || (Math.abs(sx) <= 0.18 && sy < 0)) {
+      _xAxis.negate();
+    }
+
+    // Лицевая нормаль текста — перпендикулярно линии, развёрнута строго к камере
+    const proj = _viewDir.dot(_xAxis);
+    _zAxis.copy(_viewDir).addScaledVector(_xAxis, -proj);
+    if (_zAxis.lengthSq() < 1e-4) {
+      _zAxis.copy(_camUp).addScaledVector(_xAxis, -_camUp.dot(_xAxis));
+      if (_zAxis.lengthSq() < 1e-4) _zAxis.copy(_camRight);
+    }
+    _zAxis.normalize();
+
+    // «Вверх» текста (правый базис: xAxis × yAxis = zAxis → без зеркальности и переворота)
+    _yAxis.crossVectors(_zAxis, _xAxis).normalize();
+
+    _basisMat.makeBasis(_xAxis, _yAxis, _zAxis);
+    item.mesh.quaternion.setFromRotationMatrix(_basisMat);
+
+    // Адаптивный чертёжный размер шрифта (комфортно читается с любого зума)
+    let h = Math.max(20, Math.min(185, dist * 0.036));
+    if (item.len > 1 && item.len < h * 1.35) {
+      h = Math.max(14, Math.min(h, Math.max(item.len * 0.72, dist * 0.02)));
+    }
+    item.mesh.scale.set(h, h, 1);
+
+    // Цифры сидят прямо НА размерной линии, чуть выше неё
+    item.mesh.position.copy(item.mid).addScaledVector(_yAxis, h * 0.54);
+  }
+}
+
+function refreshCadDimTheme() {
+  for (const item of cadDimLabels) {
+    drawCadLabelCanvas(item.canvas, item.text, item.themeKey);
+    item.tex.needsUpdate = true;
+    // Перекрашиваем также линии и стрелочки в родительской группе
+    const colHex = getDimColorHex(item.themeKey);
+    item.parentGroup.traverse((o) => {
+      if ((o.isLine || o.isLineSegments) && o.material && o.material.color) {
+        o.material.color.setHex(colHex);
+      }
+    });
+  }
+}
 
 const rulerOverlay = document.createElement('div');
 rulerOverlay.id = 'ruler-overlay';
@@ -1543,14 +1768,30 @@ function isPointClippedOut(pt) {
 }
 
 function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
-  const cone = new THREE.Mesh(
-    new THREE.ConeGeometry(headLen * 0.15, headLen, 10),
-    new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false })
+  // Тонкие открытые V-образные чертёжные стрелочки (в двух перпендикулярных плоскостях,
+  // чтобы с любого ракурса камеры выглядели острой галочкой как в БАЗИСе)
+  const u = dirOut.clone().normalize();
+  const ref = Math.abs(u.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const p1 = new THREE.Vector3().crossVectors(u, ref).normalize();
+  const p2 = new THREE.Vector3().crossVectors(u, p1).normalize();
+  const halfW = headLen * 0.24;
+  const base = tipPoint.clone().addScaledVector(u, -headLen);
+
+  const w1a = base.clone().addScaledVector(p1, halfW);
+  const w1b = base.clone().addScaledVector(p1, -halfW);
+  const w2a = base.clone().addScaledVector(p2, halfW);
+  const w2b = base.clone().addScaledVector(p2, -halfW);
+
+  const geo = new THREE.BufferGeometry().setFromPoints([
+    tipPoint, w1a, tipPoint, w1b,
+    tipPoint, w2a, tipPoint, w2b,
+  ]);
+  const lines = new THREE.LineSegments(
+    geo,
+    new THREE.LineBasicMaterial({ color: colorHex, depthTest: false })
   );
-  cone.quaternion.setFromUnitVectors(_upY, dirOut);
-  cone.position.copy(tipPoint).addScaledVector(dirOut, -headLen * 0.5);
-  cone.renderOrder = renderOrder;
-  return cone;
+  lines.renderOrder = renderOrder;
+  return lines;
 }
 
 function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
@@ -1563,7 +1804,7 @@ function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
   parentGroup.add(line);
   if (len > 1) {
     const dirAB = new THREE.Vector3().subVectors(b, a).normalize();
-    const headLen = Math.min(len * 0.32, Math.max(modelSize.length() * 0.011, 20));
+    const headLen = Math.min(len * 0.28, Math.max(modelSize.length() * 0.011, 22));
     parentGroup.add(createThinArrowTip(a, dirAB.clone().negate(), headLen, colorHex, renderOrderBase + 1));
     parentGroup.add(createThinArrowTip(b, dirAB, headLen, colorHex, renderOrderBase + 1));
   }
@@ -1574,10 +1815,9 @@ function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
 function clearBBoxDims() {
   while (bboxGroup.children.length) {
     const ch = bboxGroup.children.pop();
+    disposeCadDimLabelsInGroup(ch);
     ch.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
   }
-  for (const l of bboxLabels) l.el.remove();
-  bboxLabels.length = 0;
 }
 
 function rebuildBBoxDims() {
@@ -1600,22 +1840,25 @@ function rebuildBBoxDims() {
 
   const sz = new THREE.Vector3();
   box.getSize(sz);
-  const off = Math.max(Math.min(sz.length() * 0.04, 110), 28);
-  const col = 0x16a34a;
+  const off = Math.max(Math.min(sz.length() * 0.045, 120), 32);
+  const tail = Math.min(off * 0.2, 16);
+  const themeKey = 'teal';
+  const col = getDimColorHex(themeKey);
   const grp = new THREE.Group();
-  const extMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.45, depthTest: false });
+  const extMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.55, depthTest: false });
 
-  const addDimWithExt = (pA, pB, eA, eB, prefix) => {
+  const addDimWithExt = (pA, pB, eA, eB) => {
     const len = addDimensionLine(grp, pA, pB, col, 980);
-    const l1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eA, pA]), extMat);
-    const l2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eB, pB]), extMat);
+    const dirA = new THREE.Vector3().subVectors(pA, eA).normalize();
+    const dirB = new THREE.Vector3().subVectors(pB, eB).normalize();
+    const tA = pA.clone().addScaledVector(dirA, tail);
+    const tB = pB.clone().addScaledVector(dirB, tail);
+    const l1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eA, tA]), extMat);
+    const l2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([eB, tB]), extMat);
+    l1.renderOrder = 979;
+    l2.renderOrder = 979;
     grp.add(l1, l2);
-    const mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
-    const el = document.createElement('div');
-    el.className = 'ruler-label bbox-dim';
-    el.textContent = `${prefix} ${Math.round(len)} мм`;
-    rulerOverlay.appendChild(el);
-    bboxLabels.push({ pos: mid, el });
+    createCadDimLabel(grp, pA, pB, `${Math.round(len)}`, themeKey, 986);
   };
 
   // Ширина (X) — спереди снизу
@@ -1623,28 +1866,25 @@ function rebuildBBoxDims() {
     new THREE.Vector3(box.min.x, box.min.y, box.max.z + off),
     new THREE.Vector3(box.max.x, box.min.y, box.max.z + off),
     new THREE.Vector3(box.min.x, box.min.y, box.max.z),
-    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
-    'Ш:'
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z)
   );
   // Высота (Y) — слева спереди
   addDimWithExt(
     new THREE.Vector3(box.min.x - off, box.min.y, box.max.z),
     new THREE.Vector3(box.min.x - off, box.max.y, box.max.z),
     new THREE.Vector3(box.min.x, box.min.y, box.max.z),
-    new THREE.Vector3(box.min.x, box.max.y, box.max.z),
-    'В:'
+    new THREE.Vector3(box.min.x, box.max.y, box.max.z)
   );
   // Глубина (Z) — справа снизу
   addDimWithExt(
     new THREE.Vector3(box.max.x + off, box.min.y, box.min.z),
     new THREE.Vector3(box.max.x + off, box.min.y, box.max.z),
     new THREE.Vector3(box.max.x, box.min.y, box.min.z),
-    new THREE.Vector3(box.max.x, box.min.y, box.max.z),
-    'Г:'
+    new THREE.Vector3(box.max.x, box.min.y, box.max.z)
   );
 
   bboxGroup.add(grp);
-  updateRulerLabelsPositions();
+  updateCadDimLabels();
 }
 
 rulerBBoxBtn.addEventListener('click', (e) => {
@@ -1679,7 +1919,7 @@ function measureBetweenRecords(recA, recB) {
     rulerHudText.textContent = 'Детали соприкасаются (расстояние 0 мм)';
     return;
   }
-  addFixedMeasurement(ptA, ptB, 0x0284c7);
+  addFixedMeasurement(ptA, ptB, 'blue');
 }
 
 function updateLivePreview(endPt) {
@@ -1709,27 +1949,6 @@ function updateLivePreview(endPt) {
 }
 
 function updateRulerLabelsPositions() {
-  for (const m of rulerMeasurements) {
-    const mid = new THREE.Vector3().addVectors(m.a, m.b).multiplyScalar(0.5);
-    const scr = projectToScreen(mid);
-    if (scr) {
-      m.labelEl.style.left = `${scr.x}px`;
-      m.labelEl.style.top = `${scr.y - 14}px`;
-      m.labelEl.style.display = 'block';
-    } else {
-      m.labelEl.style.display = 'none';
-    }
-  }
-  for (const bl of bboxLabels) {
-    const scr = projectToScreen(bl.pos);
-    if (scr) {
-      bl.el.style.left = `${scr.x}px`;
-      bl.el.style.top = `${scr.y - 12}px`;
-      bl.el.style.display = 'block';
-    } else {
-      bl.el.style.display = 'none';
-    }
-  }
   if (rulerActive && rulerTool === 'points' && rulerStartPt && lastSnap) {
     updateLivePreview(applyOrthoIfShift(lastSnap.point));
   }
@@ -1743,9 +1962,9 @@ function clearRuler() {
   previewStartDot.visible = false;
   liveLabelEl.style.display = 'none';
   for (const m of rulerMeasurements) {
+    disposeCadDimLabelsInGroup(m.group);
     rulerGroup.remove(m.group);
     m.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
-    m.labelEl.remove();
   }
   rulerMeasurements.length = 0;
   if (!hadMeasurements && bboxDimsVisible) {
@@ -1761,24 +1980,21 @@ document.getElementById('ruler-clear-btn').addEventListener('click', (e) => {
   clearRuler();
 });
 
-function addFixedMeasurement(a, b, colorHex = 0xef4444) {
+function addFixedMeasurement(a, b, themeKey = 'teal') {
   const grp = new THREE.Group();
-  const len = addDimensionLine(grp, a, b, colorHex, 994);
+  const colHex = getDimColorHex(themeKey);
+  const len = addDimensionLine(grp, a, b, colHex, 994);
+  const distMm = Math.round(len);
+  createCadDimLabel(grp, a, b, `${distMm}`, themeKey, 996);
   rulerGroup.add(grp);
 
-  const distMm = Math.round(len);
   const dx = Math.round(Math.abs(b.x - a.x));
   const dy = Math.round(Math.abs(b.y - a.y));
   const dz = Math.round(Math.abs(b.z - a.z));
 
-  const labelEl = document.createElement('div');
-  labelEl.className = 'ruler-label';
-  labelEl.textContent = `${distMm} мм`;
-  rulerOverlay.appendChild(labelEl);
-
-  rulerMeasurements.push({ a: a.clone(), b: b.clone(), group: grp, labelEl });
+  rulerMeasurements.push({ a: a.clone(), b: b.clone(), group: grp });
   rulerHudText.textContent = `Замер: ${distMm} мм (ΔX:${dx}, ΔY:${dy}, ΔZ:${dz})`;
-  updateRulerLabelsPositions();
+  updateCadDimLabels();
 }
 
 function applyOrthoIfShift(pt) {
@@ -2220,8 +2436,58 @@ document.getElementById('tree-search').addEventListener('input', (e) => {
   for (const r of rootTreeRecords) filterRec(r);
 });
 
-// ===== КНОПКИ «ВИД», «ФОН», «СПРАВКА», «ЛИНЕЙКА», «СОСТАВ» =====
+// ===== КНОПКИ «ВИД», «ФОН», «СПРАВКА», «ЛИНЕЙКА», «СОСТАВ», «РУКА / ЗУМ» =====
 document.getElementById('btn-fit').addEventListener('click', () => setCameraView('iso'));
+
+// Режим перемещения одним пальцем (Рука) + плавный зум кнопками +/-
+let panMode = false;
+const btnPanMode = document.getElementById('btn-pan-mode');
+function setPanMode(enabled) {
+  panMode = Boolean(enabled);
+  if (btnPanMode) btnPanMode.classList.toggle('active', panMode);
+  document.body.classList.toggle('pan-mode', panMode);
+  controls.mouseButtons.LEFT = panMode ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+  controls.mouseButtons.RIGHT = panMode ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
+  controls.touches.ONE = panMode ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+}
+if (btnPanMode) {
+  btnPanMode.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setPanMode(!panMode);
+    showBanner(
+      panMode
+        ? 'Режим перемещения: двигайте модель одним пальцем (вверх/вниз/влево/вправо)'
+        : 'Режим вращения: крутите модель одним пальцем',
+      2400
+    );
+  });
+}
+
+let zoomHoldDir = 0; // -1 приблизить, +1 отдалить, 0 стоп
+function stepCameraZoom(factor) {
+  camAnim = null;
+  const offset = camera.position.clone().sub(controls.target);
+  const nextLen = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length() * factor));
+  offset.setLength(nextLen);
+  camera.position.copy(controls.target).add(offset);
+  controls.update();
+}
+function bindZoomButton(el, dir) {
+  if (!el) return;
+  el.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    stepCameraZoom(dir < 0 ? 0.84 : 1.19);
+    zoomHoldDir = dir;
+  });
+  const stop = () => { zoomHoldDir = 0; };
+  el.addEventListener('pointerup', stop);
+  el.addEventListener('pointerleave', stop);
+  el.addEventListener('pointercancel', stop);
+}
+bindZoomButton(document.getElementById('btn-zoom-in'), -1);
+bindZoomButton(document.getElementById('btn-zoom-out'), 1);
 
 btnViewPopDock.addEventListener('click', () => {
   const willOpen = viewPopoverEl.classList.contains('hidden');
@@ -2342,10 +2608,16 @@ document.querySelectorAll('[data-bg]').forEach((dot) => {
     if (!preset) return;
     document.querySelectorAll('[data-bg]').forEach((d) => d.classList.remove('active'));
     dot.classList.add('active');
-    scene.background = preset.color;
     isDark = preset.dark;
+    if (isDark) {
+      const tex = rebuildDarkBgTexture();
+      scene.background = tex || preset.color;
+    } else {
+      scene.background = preset.color;
+    }
     document.body.classList.toggle('dark-theme', isDark);
     updateEdgeStyle();
+    refreshCadDimTheme();
     if (viewCubeUpdateTheme) viewCubeUpdateTheme(isDark);
   });
 });
@@ -2427,6 +2699,10 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (isDark) {
+    const tex = rebuildDarkBgTexture();
+    if (tex) scene.background = tex;
+  }
 });
 
 // ===== ИНИЦИАЛИЗАЦИЯ СЦЕНЫ =====
@@ -2497,11 +2773,15 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   updateCameraAnim(dt);
+  if (zoomHoldDir !== 0) {
+    stepCameraZoom(Math.pow(zoomHoldDir < 0 ? 0.42 : 2.38, dt));
+  }
   updateAnimations(dt);
   controls.update();
+  if (cadDimLabels.length > 0) updateCadDimLabels();
   renderer.render(scene, camera);
   if (viewCubeRender) viewCubeRender();
-  if (rulerMeasurements.length > 0 || bboxLabels.length > 0 || (rulerActive && rulerStartPt)) {
+  if (rulerActive && rulerStartPt) {
     updateRulerLabelsPositions();
   }
 }

@@ -2514,14 +2514,17 @@ const btnHoles = document.getElementById('btn-holes');
 
 function updateEdgeStyle() {
   if (isWireframe) {
-    edgeMaterial.color.set(isDark ? 0xcbd5e1 : 0x1f2937);
-    edgeMaterial.opacity = isDark ? 0.85 : 0.72;
-  } else if (isXray) {
+    // В чистом «Каркасе» (без заливки) делаем благородный стальной контур
     edgeMaterial.color.set(isDark ? 0x94a3b8 : 0x1f2937);
-    edgeMaterial.opacity = isDark ? 0.55 : 0.42;
+    edgeMaterial.opacity = 0.72;
+  } else if (isXray) {
+    // В «Прозрачно» оставляем чёткий тёмный контур — на полупрозрачных панелях смотрится остро, без белёсой дымки
+    edgeMaterial.color.set(0x111827);
+    edgeMaterial.opacity = isDark ? 0.56 : 0.44;
   } else {
-    edgeMaterial.color.set(isDark ? 0x3b4758 : 0x1f2937);
-    edgeMaterial.opacity = isDark ? 0.52 : 0.28;
+    // В обычном режиме всегда чёткий тёмно-графитовый контур
+    edgeMaterial.color.set(0x1f2937);
+    edgeMaterial.opacity = isDark ? 0.46 : 0.28;
   }
   edgeMaterial.needsUpdate = true;
 }

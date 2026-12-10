@@ -1,5 +1,19 @@
 [
   {
+    "slug": "lion-prihozhaya",
+    "title": "Лион Прихожая",
+    "note": "",
+    "author": "Администратор",
+    "originalFilename": "source.b3d",
+    "hasThumb": true,
+    "meshCount": 131,
+    "animCount": 5,
+    "materialCount": 17,
+    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/lion-prihozhaya/",
+    "createdAt": "2026-12-06T12:26:57.918Z",
+    "updatedAt": "2026-12-10T18:07:41.336Z"
+  },
+  {
     "slug": "foriver-151-master-garderob-850a8c",
     "title": "Форивер 151 Мастер Гардероб",
     "note": "",
@@ -26,19 +40,5 @@
     "publicUrl": "https://Djhoc.github.io/mebel-3d/m/vill-taurs-a7c7fd/",
     "createdAt": "2026-12-10T07:04:06.680Z",
     "updatedAt": "2026-12-10T07:04:06.680Z"
-  },
-  {
-    "slug": "lion-prihozhaya",
-    "title": "Лион Прихожая",
-    "note": "",
-    "author": "Администратор",
-    "originalFilename": "source.b3d",
-    "hasThumb": true,
-    "meshCount": 131,
-    "animCount": 5,
-    "materialCount": 17,
-    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/lion-prihozhaya/",
-    "createdAt": "2026-12-06T12:26:57.918Z",
-    "updatedAt": "2026-12-09T20:28:54.584Z"
   }
 ]

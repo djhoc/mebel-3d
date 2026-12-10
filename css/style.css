@@ -544,32 +544,61 @@ html, body {
   }
 }
 
-/* Кнопка справки ? под видовым кубом */
-.help-fab {
+/* Компактная колонка управления одной рукой под видовым кубом (?, Рука, +, −) */
+.nav-mini-rail {
   position: absolute;
-  bottom: -32px;
-  right: 6px;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
+  top: calc(100% + 6px);
+  right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-mini-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface);
   backdrop-filter: blur(10px);
   color: var(--text);
-  font-size: 13.5px;
-  font-weight: 800;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
   box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s, color 0.15s;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.12s;
 }
 
-.help-fab:hover {
+.nav-mini-btn:hover {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.nav-mini-btn:active {
+  transform: scale(0.92);
+}
+
+.nav-mini-btn.active {
   background: var(--accent);
   color: #fff;
   border-color: var(--accent);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.32);
+}
+
+.viewer-body.pan-mode #canvas-wrap {
+  cursor: grab;
+}
+
+.viewer-body.pan-mode #canvas-wrap:active {
+  cursor: grabbing;
 }
 
 /* Плавающая кнопка «Показать все» (видна когда что-то скрыто/изолировано) */
@@ -1406,19 +1435,70 @@ html, body {
   .form-row {
     grid-template-columns: 1fr;
   }
+  .topbar {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+  }
   .brand-card {
-    padding: 8px 12px;
-    max-width: 60vw;
+    padding: 7px 11px;
+    max-width: 62vw;
   }
   .pill-btn span.hide-sm {
     display: none;
   }
+  .nav-mini-rail {
+    right: 0;
+    gap: 8px;
+  }
+  .nav-mini-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 17px;
+    border-radius: 11px;
+  }
+  .show-all-fab {
+    top: 64px;
+    left: 10px;
+    padding: 7px 11px;
+    font-size: 12px;
+  }
+  .ruler-hud {
+    top: 64px;
+    font-size: 11.5px;
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .ruler-hud-btn {
+    padding: 3px 8px;
+    font-size: 11.5px;
+  }
+  .part-card {
+    left: 10px;
+    right: 10px;
+    bottom: 64px;
+    width: auto;
+    padding: 11px 13px;
+  }
+  .dock-popover,
+  .clip-panel {
+    bottom: 64px;
+  }
   .dock {
     bottom: 10px;
-    padding: 6px;
+    padding: 5px;
+    gap: 2px;
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .dock::-webkit-scrollbar {
+    display: none;
   }
   .dock-btn {
     padding: 8px 9px;
     font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 }

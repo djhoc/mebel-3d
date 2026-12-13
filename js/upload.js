@@ -168,7 +168,7 @@ async function deleteRepoFile(repoPath, message) {
   );
 }
 
-function buildStaticModelHtml(meta) {
+async function buildStaticModelHtml(meta) {
   const brandName = publicConfig?.brand?.name || '3D-просмотр';
   const baseUrl = gh.baseUrl.replace(/\/+$/, '');
   const thumbUrl = meta.hasThumb ? `${baseUrl}/models/${encodeURIComponent(meta.slug)}/thumb.png` : '';
@@ -176,6 +176,24 @@ function buildStaticModelHtml(meta) {
   const desc = meta.note || `Интерактивный 3D-просмотр проекта «${meta.title}»`;
 
   const ver = Date.now();
+  try {
+    const tplRes = await fetch(`./viewer-template.html?v=${ver}`);
+    if (tplRes.ok) {
+      let tpl = await tplRes.text();
+      if (tpl.includes('__MODEL_SLUG__')) {
+        return tpl
+          .replace(/__PAGE_TITLE__/g, escapeHtml(pageTitle))
+          .replace(/__OG_TITLE__/g, escapeHtml(meta.title))
+          .replace(/__OG_DESC__/g, escapeHtml(desc))
+          .replace(/__OG_IMAGE__/g, escapeHtml(thumbUrl))
+          .replace(/__MODEL_SLUG__/g, escapeHtml(meta.slug))
+          .replace(/__VIEWER_MODE__/g, 'static')
+          .replace(/__BASE_PATH__/g, '../../')
+          .replace(/href="\/css\/style\.css[^"]*"/g, `href="../../css/style.css?v=${ver}"`)
+          .replace(/src="\/js\/viewer\.js[^"]*"/g, `src="../../js/viewer.js?v=${ver}"`);
+      }
+    }
+  } catch {}
   return `<!doctype html>
 <html lang="ru">
 <head>
@@ -338,7 +356,7 @@ async function publishB3DFile(file, { title, note, existingSlug }) {
   }
 
   setProgress(80, 'Создаём страницу для клиента…');
-  const html = buildStaticModelHtml(meta);
+  const html = await buildStaticModelHtml(meta);
   await putRepoFile(`m/${slug}/index.html`, strToBase64(html), `${staffName}: page ${slug}`);
 
   setProgress(92, 'Обновляем общий список проектов…');

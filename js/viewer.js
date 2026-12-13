@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import {
+  kelvinToHex,
+  createTouchLoupe,
+  createDetailRController,
+  createCommentsController,
+} from './viewer-extras.js?v=25';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -114,8 +120,23 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.55;
 
-const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 10, 50000);
-camera.position.set(2200, 1800, 3200);
+const perspCamera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 10, 50000);
+perspCamera.position.set(2200, 1800, 3200);
+
+const orthoHalfInit = 1400;
+const aspectInit = window.innerWidth / window.innerHeight;
+const orthoCamera = new THREE.OrthographicCamera(
+  -orthoHalfInit * aspectInit,
+  orthoHalfInit * aspectInit,
+  orthoHalfInit,
+  -orthoHalfInit,
+  -20000,
+  60000
+);
+orthoCamera.position.copy(perspCamera.position);
+
+let camera = perspCamera;
+let isOrthoCamera = false;
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -123,7 +144,52 @@ controls.dampingFactor = 0.07;
 controls.maxDistance = 20000;
 controls.minDistance = 120;
 
-// Освещение (3 пресета + яркость)
+function updateOrthoFrustumFromDist(dist) {
+  const aspect = window.innerWidth / window.innerHeight;
+  const halfH = Math.max(120, dist * Math.tan((perspCamera.fov * Math.PI) / 360));
+  orthoCamera.left = -halfH * aspect;
+  orthoCamera.right = halfH * aspect;
+  orthoCamera.top = halfH;
+  orthoCamera.bottom = -halfH;
+  orthoCamera.zoom = 1;
+  orthoCamera.updateProjectionMatrix();
+}
+
+function setCameraProjection(mode) {
+  const wantOrtho = mode === 'ortho';
+  if (wantOrtho === isOrthoCamera) return;
+  const dist = Math.max(120, camera.position.distanceTo(controls.target));
+  const pos = camera.position.clone();
+  const up = camera.up.clone();
+  const tgt = controls.target.clone();
+
+  isOrthoCamera = wantOrtho;
+  if (wantOrtho) {
+    updateOrthoFrustumFromDist(dist);
+    orthoCamera.position.copy(pos);
+    orthoCamera.up.copy(up);
+    orthoCamera.lookAt(tgt);
+    camera = orthoCamera;
+  } else {
+    // Пересчитываем расстояние с учётом текущего zoom ортокамеры
+    const effDist = Math.max(120, dist / Math.max(0.15, orthoCamera.zoom));
+    const dir = pos.clone().sub(tgt).normalize();
+    perspCamera.position.copy(tgt).addScaledVector(dir, effDist);
+    perspCamera.up.copy(up);
+    perspCamera.lookAt(tgt);
+    camera = perspCamera;
+  }
+  controls.object = camera;
+  controls.target.copy(tgt);
+  controls.update();
+
+  document.getElementById('btn-cam-persp')?.classList.toggle('active', !isOrthoCamera);
+  document.getElementById('btn-cam-ortho')?.classList.toggle('active', isOrthoCamera);
+  const fovRow = document.getElementById('fov-slider-row');
+  if (fovRow) fovRow.style.opacity = isOrthoCamera ? '0.45' : '1';
+}
+
+// Освещение (3 пресета + яркость + цветовая температура)
 const hemiLight = new THREE.HemisphereLight(0xffffff, 0xcfd6e2, 0.75);
 scene.add(hemiLight);
 
@@ -137,6 +203,14 @@ scene.add(dirLight);
 const fillLight = new THREE.DirectionalLight(0xdce8ff, 0.45);
 fillLight.position.set(-2800, 1800, -2200);
 scene.add(fillLight);
+
+function applyColorTemperature(kelvin) {
+  const mainHex = kelvinToHex(kelvin);
+  const mainCol = new THREE.Color(mainHex);
+  dirLight.color.copy(mainCol);
+  hemiLight.color.copy(mainCol).lerp(new THREE.Color(0xffffff), 0.45);
+  fillLight.color.copy(mainCol).lerp(new THREE.Color(0xdce8ff), 0.6);
+}
 
 function applyLightPreset(name) {
   if (name === 'soft') {
@@ -550,13 +624,32 @@ function createMaterialLibrary(sceneMaterials, config) {
     if (preset?.opacity !== undefined && preset.opacity < 1) {
       matOpts.transparent = true;
       matOpts.opacity = preset.opacity;
+    } else if (m.transparency != null && m.transparency > 0.08) {
+      matOpts.transparent = true;
+      matOpts.opacity = Math.max(0.16, 1 - Number(m.transparency));
+    }
+    if (m.reflection != null && m.reflection > 0.2) {
+      matOpts.roughness = Math.min(matOpts.roughness, Math.max(0.08, 0.65 - Number(m.reflection) * 0.55));
+      matOpts.metalness = Math.max(matOpts.metalness, Number(m.reflection) * 0.45);
     }
     if (preset?.emissive) {
       matOpts.emissive = new THREE.Color(preset.emissive);
       matOpts.emissiveIntensity = 0.25;
     }
 
-    const texMatch = findBestTexture(nameLower, artLower);
+    // 1. Сначала точная текстура, автоматически привязанная из БАЗИС-Мебельщика (m.texFile)
+    let texMatch = null;
+    if (m.texFile) {
+      const exact = textures.find((t) => t.file.toLowerCase() === String(m.texFile).toLowerCase());
+      texMatch = exact || {
+        file: m.texFile,
+        url: viewerMode === 'static' ? `textures/${encodeURIComponent(m.texFile)}` : `/textures/${encodeURIComponent(m.texFile)}`,
+      };
+    }
+    // 2. Если нет точной — ищем по имени/артикулу/тегам
+    if (!texMatch) {
+      texMatch = findBestTexture(nameLower, artLower);
+    }
 
     let loadedTex = null;
     if (texMatch) {
@@ -600,9 +693,11 @@ const holeMeshes = []; // слой отверстий присадки
 let showEdges = true;
 let isWireframe = false;
 let isXray = false;
+let isRoentgen = false;
 let showTextures = true;
 let showHoles = false;
 let allOpen = false;
+let animSpeed = 1;
 let currentMatMap = null;
 
 const edgeMaterial = new THREE.LineBasicMaterial({
@@ -660,6 +755,7 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
 
       animRecord = {
         group: animGroup,
+        label: node.name || `Элемент #${animatedItems.length + 1}`,
         type: node.anim.type,
         start,
         end,
@@ -772,6 +868,7 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
         dir.normalize();
         hMesh.quaternion.setFromUnitVectors(_upY, dir);
         hMesh.position.set(h.p[0], h.p[1], h.p[2]).addScaledVector(dir, h.depth * 0.5);
+        hMesh.userData.holeInfo = { r: h.r, depth: h.depth };
         hMesh.visible = showHoles;
         contentParent.add(hMesh);
         holeMeshes.push(hMesh);
@@ -840,7 +937,7 @@ function getFitDistanceForBox(box) {
   const sz = new THREE.Vector3();
   box.getSize(sz);
   const maxDim = Math.max(sz.x, sz.y, sz.z, 180);
-  const fovRad = (camera.fov * Math.PI) / 180;
+  const fovRad = (perspCamera.fov * Math.PI) / 180;
   return (maxDim / (2 * Math.tan(fovRad / 2))) * 1.42;
 }
 
@@ -853,6 +950,9 @@ function animateCameraToTarget(targetCenter, dirVec, dist, instant = false) {
     dir.normalize();
   }
   const endPos = targetCenter.clone().addScaledVector(dir, dist);
+  if (isOrthoCamera) {
+    updateOrthoFrustumFromDist(dist);
+  }
   if (instant) {
     camAnim = null;
     controls.target.copy(targetCenter);
@@ -1239,16 +1339,20 @@ function updateStencilCaps(activeMap) {
 const clipPanelEl = document.getElementById('clip-panel');
 const viewPopoverEl = document.getElementById('view-popover');
 const bgPopoverEl = document.getElementById('bg-popover');
+const animPopoverEl = document.getElementById('anim-popover');
+const shotPopoverEl = document.getElementById('shot-popover');
 const btnClipDock = document.getElementById('btn-clip');
 const btnViewPopDock = document.getElementById('btn-view-pop');
 const btnBgPopDock = document.getElementById('btn-bg-pop');
+const btnShotDock = document.getElementById('btn-shot');
 
 function closeAllDockPopovers(exceptEl = null) {
-  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl]) {
+  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl, animPopoverEl, shotPopoverEl]) {
     if (el && el !== exceptEl) el.classList.add('hidden');
   }
   btnViewPopDock.classList.toggle('active', !viewPopoverEl.classList.contains('hidden'));
   btnBgPopDock.classList.toggle('active', !bgPopoverEl.classList.contains('hidden'));
+  if (btnShotDock && shotPopoverEl) btnShotDock.classList.toggle('active', !shotPopoverEl.classList.contains('hidden'));
   if (window.__syncClipBtnState) window.__syncClipBtnState();
 }
 
@@ -1530,10 +1634,32 @@ function isolateRecord(rec) {
   showBanner(`Изолировано: ${rec.name}`, 2000);
 }
 
+// ===== ДОП. КОНТРОЛЛЕРЫ: ЛУПА, ПРИСАДКА -R, КОММЕНТАРИИ 💬, ПКМ-МЕНЮ =====
+const touchLoupe = createTouchLoupe(renderer);
+const detailRCtrl = createDetailRController({ collectRecordMeshes, holeMeshes, showBanner });
+let commentsCtrl = null;
+
+function copyLinkToRecord(rec) {
+  if (!rec) return;
+  const u = new URL(location.href);
+  u.searchParams.set('part', String(rec.id));
+  const link = u.toString();
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(link).then(
+      () => showBanner(`Ссылка на «${rec.name}» скопирована!`, 2000),
+      () => prompt('Ссылка на деталь:', link)
+    );
+  } else {
+    prompt('Ссылка на деталь:', link);
+  }
+}
+
 document.getElementById('pc-close').addEventListener('click', () => selectRecord(null));
 document.getElementById('pc-hide').addEventListener('click', () => hideRecord(selectedRecord));
 document.getElementById('pc-isolate').addEventListener('click', () => isolateRecord(selectedRecord));
 document.getElementById('pc-zoom').addEventListener('click', () => focusCameraOnRecord(selectedRecord));
+document.getElementById('pc-detail-r')?.addEventListener('click', () => detailRCtrl.open(selectedRecord));
+document.getElementById('pc-link')?.addEventListener('click', () => copyLinkToRecord(selectedRecord));
 document.getElementById('pc-anim').addEventListener('click', () => {
   if (!selectedRecord?.animRecord) return;
   const a = selectedRecord.animRecord;
@@ -2156,16 +2282,74 @@ function findMagneticSnap(clientX, clientY) {
   return null;
 }
 
-// ===== КЛИКИ, ДВОЙНОЙ КЛИК И КЛАВИАТУРА =====
+// ===== КЛИКИ, ДВОЙНОЙ КЛИК, ПКМ-МЕНЮ, ЛУПА И КЛАВИАТУРА =====
 let downPos = null;
+let rmbDownPos = null;
+const ctxMenuEl = document.getElementById('ctx-menu');
+let ctxState = null;
+
+function hideCtxMenu() {
+  if (ctxMenuEl) ctxMenuEl.classList.add('hidden');
+  ctxState = null;
+}
+document.addEventListener('pointerdown', (e) => {
+  if (ctxMenuEl && !ctxMenuEl.classList.contains('hidden') && !ctxMenuEl.contains(e.target)) {
+    hideCtxMenu();
+  }
+});
+if (ctxMenuEl) {
+  ctxMenuEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || !ctxState) return;
+    const act = btn.dataset.act;
+    const { rec, point } = ctxState;
+    hideCtxMenu();
+    if (act === 'zoom') focusCameraOnRecord(rec);
+    else if (act === 'detail-r') detailRCtrl.open(rec);
+    else if (act === 'anim' && rec.animRecord) {
+      rec.animRecord.target = rec.animRecord.target > 0.5 ? 0 : 1;
+    } else if (act === 'hide') hideRecord(rec);
+    else if (act === 'isolate') isolateRecord(rec);
+    else if (act === 'show-all') showAllObjects();
+    else if (act === 'comment' && commentsCtrl) commentsCtrl.startComposeAt(point, rec);
+    else if (act === 'copy-link') copyLinkToRecord(rec);
+  });
+}
+
+renderer.domElement.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (rmbDownPos && Math.hypot(e.clientX - rmbDownPos.x, e.clientY - rmbDownPos.y) > 6) return;
+  const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+  if (!hits.length) { hideCtxMenu(); return; }
+  const rec = hits[0].object.userData.nodeRecord;
+  if (!rec) return;
+  selectRecord(rec);
+  ctxState = { rec, point: hits[0].point.clone() };
+  const titleEl = document.getElementById('ctx-title');
+  if (titleEl) titleEl.textContent = `${rec.pos ? `[${rec.pos}] ` : ''}${rec.name}`;
+  const animBtn = document.getElementById('ctx-anim');
+  if (animBtn) {
+    animBtn.style.display = rec.animRecord ? 'block' : 'none';
+    if (rec.animRecord) animBtn.textContent = rec.animRecord.target > 0.5 ? '🚪 Закрыть' : '🚪 Открыть';
+  }
+  const mx = Math.min(window.innerWidth - 245, Math.max(8, e.clientX));
+  const my = Math.min(window.innerHeight - 290, Math.max(8, e.clientY));
+  ctxMenuEl.style.left = `${mx}px`;
+  ctxMenuEl.style.top = `${my}px`;
+  ctxMenuEl.classList.remove('hidden');
+});
 
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (!rulerActive || rulerTool !== 'points') {
     snapMarkerEl.style.display = 'none';
+    touchLoupe.hide();
     return;
   }
   const snap = findMagneticSnap(e.clientX, e.clientY);
   lastSnap = snap;
+  if (e.pointerType === 'touch') {
+    touchLoupe.show(e.clientX, e.clientY, snap);
+  }
   if (!snap) { snapMarkerEl.style.display = 'none'; return; }
   const pt = applyOrthoIfShift(snap.point);
   const scr = pt === snap.point ? { x: snap.screenX, y: snap.screenY } : projectToScreen(pt);
@@ -2179,8 +2363,18 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 });
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button === 2) {
+    rmbDownPos = { x: e.clientX, y: e.clientY };
+    return;
+  }
   downPos = { x: e.clientX, y: e.clientY };
+  if (rulerActive && rulerTool === 'points' && e.pointerType === 'touch') {
+    const snap = findMagneticSnap(e.clientX, e.clientY);
+    touchLoupe.show(e.clientX, e.clientY, snap);
+  }
 });
+
+renderer.domElement.addEventListener('pointercancel', () => touchLoupe.hide());
 
 renderer.domElement.addEventListener('dblclick', (e) => {
   if (rulerActive) return;
@@ -2197,10 +2391,21 @@ renderer.domElement.addEventListener('dblclick', (e) => {
 });
 
 renderer.domElement.addEventListener('pointerup', (e) => {
+  touchLoupe.hide();
+  if (e.button === 2) return;
   if (!downPos) return;
   const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
   downPos = null;
   if (moved > 6) return;
+
+  // Режим постановки комментария 💬 кликом по модели
+  if (commentsCtrl && commentsCtrl.isPlacing()) {
+    const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+    if (!hits.length) return;
+    const rec = hits[0].object.userData.nodeRecord || null;
+    commentsCtrl.startComposeAt(hits[0].point.clone(), rec);
+    return;
+  }
 
   if (rulerActive) {
     if (rulerTool === 'between') {
@@ -2256,6 +2461,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Shift') { shiftPressed = true; updateOrthoBtnUI(); }
   if (e.key === 'Escape') {
+    hideCtxMenu();
+    if (detailRCtrl.isOpen()) { detailRCtrl.close(); return; }
     const helpBg = document.getElementById('help-modal-bg');
     if (!helpBg.classList.contains('hidden')) { helpBg.classList.add('hidden'); return; }
     if (rulerActive) {
@@ -2284,7 +2491,7 @@ function updateAnimations(dt) {
   for (const item of animatedItems) {
     if (Math.abs(item.progress - item.target) < 0.001) continue;
     anyMoved = true;
-    const speed = 2.1;
+    const speed = 2.1 * animSpeed;
     item.progress = item.progress < item.target
       ? Math.min(item.target, item.progress + dt * speed)
       : Math.max(item.target, item.progress - dt * speed);
@@ -2524,6 +2731,12 @@ if (btnPanMode) {
 let zoomHoldDir = 0; // -1 приблизить, +1 отдалить, 0 стоп
 function stepCameraZoom(factor) {
   camAnim = null;
+  if (isOrthoCamera) {
+    orthoCamera.zoom = Math.max(0.18, Math.min(14, orthoCamera.zoom / factor));
+    orthoCamera.updateProjectionMatrix();
+    controls.update();
+    return;
+  }
   const offset = camera.position.clone().sub(controls.target);
   const nextLen = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length() * factor));
   offset.setLength(nextLen);
@@ -2566,20 +2779,18 @@ document.getElementById('btn-bg-close').addEventListener('click', () => closeAll
 const btnEdges = document.getElementById('btn-edges');
 const btnWireframe = document.getElementById('btn-wireframe');
 const btnXray = document.getElementById('btn-xray');
+const btnRoentgen = document.getElementById('btn-roentgen');
 const btnTextures = document.getElementById('btn-textures');
 const btnHoles = document.getElementById('btn-holes');
 
 function updateEdgeStyle() {
   if (isWireframe) {
-    // В чистом «Каркасе» (без заливки) делаем благородный стальной контур
     edgeMaterial.color.set(isDark ? 0x94a3b8 : 0x1f2937);
     edgeMaterial.opacity = 0.72;
-  } else if (isXray) {
-    // В «Прозрачно» оставляем чёткий тёмный контур — на полупрозрачных панелях смотрится остро, без белёсой дымки
+  } else if (isXray || isRoentgen) {
     edgeMaterial.color.set(0x111827);
     edgeMaterial.opacity = isDark ? 0.56 : 0.44;
   } else {
-    // В обычном режиме всегда чёткий тёмно-графитовый контур
     edgeMaterial.color.set(0x1f2937);
     edgeMaterial.opacity = isDark ? 0.46 : 0.28;
   }
@@ -2593,23 +2804,26 @@ function refreshMaterialModes() {
     mat.wireframe = false;
     if (isWireframe) {
       if (hasEdgeLines) {
-        // Чистый CAD-каркас без паутины диагоналей: рисуем только рёбра EdgesGeometry,
-        // а меши оставляем кликабельными для выбора детали и прилипания линейки
         mat.colorWrite = false;
         mat.depthWrite = false;
         mat.transparent = true;
         mat.opacity = 0;
       } else {
-        // Фурнитура (ручки, крючки, опоры) остаётся мягким силуэтом
         mat.colorWrite = true;
         mat.depthWrite = false;
         mat.transparent = true;
         mat.opacity = 0.35;
       }
+    } else if (isRoentgen) {
+      // Режим «Рентген»: полупрозрачность С СОХРАНЕНИЕМ реальных текстур материалов
+      mat.colorWrite = true;
+      mat.transparent = true;
+      mat.opacity = 0.44;
+      mat.depthWrite = false;
     } else if (isXray) {
       mat.colorWrite = true;
       mat.transparent = true;
-      mat.opacity = 0.28;
+      mat.opacity = 0.26;
       mat.depthWrite = false;
     } else {
       mat.colorWrite = true;
@@ -2618,8 +2832,10 @@ function refreshMaterialModes() {
       mat.depthWrite = true;
     }
     if (mat.userData.loadedTex) {
-      mat.map = showTextures ? mat.userData.loadedTex : null;
-      mat.color.copy(showTextures ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
+      // В режиме «Прозрачно» без Рентгена текстуры приглушаем, в «Рентгене» текстуры сохраняются!
+      const useTex = showTextures && (!isXray || isRoentgen);
+      mat.map = useTex ? mat.userData.loadedTex : null;
+      mat.color.copy(useTex ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
     }
     mat.needsUpdate = true;
   }
@@ -2644,13 +2860,41 @@ btnWireframe.addEventListener('click', () => {
 });
 btnXray.addEventListener('click', () => {
   isXray = !isXray;
+  if (isXray) { isRoentgen = false; btnRoentgen?.classList.remove('active'); }
   btnXray.classList.toggle('active', isXray);
+  refreshMaterialModes();
+});
+btnRoentgen?.addEventListener('click', () => {
+  isRoentgen = !isRoentgen;
+  if (isRoentgen) { isXray = false; btnXray.classList.remove('active'); }
+  btnRoentgen.classList.toggle('active', isRoentgen);
   refreshMaterialModes();
 });
 btnTextures.addEventListener('click', () => {
   showTextures = !showTextures;
   btnTextures.classList.toggle('active', showTextures);
   refreshMaterialModes();
+});
+
+// Камера (Перспектива ↔ Аксонометрия + FOV)
+document.getElementById('btn-cam-persp')?.addEventListener('click', () => setCameraProjection('persp'));
+document.getElementById('btn-cam-ortho')?.addEventListener('click', () => setCameraProjection('ortho'));
+const slFov = document.getElementById('sl-fov');
+const valFov = document.getElementById('val-fov');
+slFov?.addEventListener('input', () => {
+  const deg = Number(slFov.value);
+  if (valFov) valFov.textContent = `${deg}°`;
+  perspCamera.fov = deg;
+  perspCamera.updateProjectionMatrix();
+});
+
+// Цветовая температура света (3000K..6800K)
+const slTemp = document.getElementById('sl-temp');
+const valTemp = document.getElementById('val-temp');
+slTemp?.addEventListener('input', () => {
+  const k = Number(slTemp.value);
+  if (valTemp) valTemp.textContent = `${k}K`;
+  applyColorTemperature(k);
 });
 
 function setHolesVisible(val) {
@@ -2699,13 +2943,73 @@ document.querySelectorAll('[data-bg]').forEach((dot) => {
   });
 });
 
-// Анимация (все створки)
+// Прокачанная анимация (поповер с ползунком %, скоростью и отдельными фасадами/ящиками)
 const btnAnim = document.getElementById('btn-anim');
-btnAnim.addEventListener('click', () => {
-  allOpen = !allOpen;
-  btnAnim.classList.toggle('active', allOpen);
+const slAnimAll = document.getElementById('sl-anim-all');
+const valAnimAll = document.getElementById('val-anim-all');
+const animItemsList = document.getElementById('anim-items-list');
+
+function syncAnimControlsUI() {
+  const avg = animatedItems.length
+    ? Math.round((animatedItems.reduce((s, x) => s + x.target, 0) / animatedItems.length) * 100)
+    : 0;
+  allOpen = avg > 50;
+  btnAnim.classList.toggle('active', avg > 0 || !animPopoverEl.classList.contains('hidden'));
   btnAnim.textContent = allOpen ? 'Закрыть' : 'Открыть';
-  for (const item of animatedItems) item.target = allOpen ? 1 : 0;
+  if (slAnimAll) slAnimAll.value = String(avg);
+  if (valAnimAll) valAnimAll.textContent = `${avg}%`;
+}
+
+function populateAnimPopover() {
+  if (!animItemsList) return;
+  animItemsList.innerHTML = '';
+  animatedItems.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'anim-item-row';
+    const kindIcon = item.type === 2 ? '🗄' : '🚪';
+    row.innerHTML = `<span>${kindIcon} </span><input type="range" min="0" max="100" value="${Math.round(item.target * 100)}" />`;
+    row.querySelector('span').append(document.createTextNode(`${item.label || `Элемент ${idx + 1}`}`));
+    const rng = row.querySelector('input');
+    item._sliderEl = rng;
+    rng.addEventListener('input', () => {
+      item.target = Number(rng.value) / 100;
+      syncAnimControlsUI();
+    });
+    animItemsList.append(row);
+  });
+}
+
+btnAnim.addEventListener('click', () => {
+  const willOpen = animPopoverEl.classList.contains('hidden');
+  closeAllDockPopovers(willOpen ? animPopoverEl : null);
+  animPopoverEl.classList.toggle('hidden', !willOpen);
+  syncAnimControlsUI();
+});
+document.getElementById('btn-anim-close')?.addEventListener('click', () => {
+  closeAllDockPopovers(null);
+  syncAnimControlsUI();
+});
+document.getElementById('btn-anim-open-all')?.addEventListener('click', () => {
+  for (const it of animatedItems) { it.target = 1; if (it._sliderEl) it._sliderEl.value = '100'; }
+  syncAnimControlsUI();
+});
+document.getElementById('btn-anim-close-all')?.addEventListener('click', () => {
+  for (const it of animatedItems) { it.target = 0; if (it._sliderEl) it._sliderEl.value = '0'; }
+  syncAnimControlsUI();
+});
+slAnimAll?.addEventListener('input', () => {
+  const v = Number(slAnimAll.value) / 100;
+  for (const it of animatedItems) { it.target = v; if (it._sliderEl) it._sliderEl.value = slAnimAll.value; }
+  if (valAnimAll) valAnimAll.textContent = `${slAnimAll.value}%`;
+  allOpen = v > 0.5;
+  btnAnim.textContent = allOpen ? 'Закрыть' : 'Открыть';
+});
+document.querySelectorAll('[data-anim-speed]').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[data-anim-speed]').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    animSpeed = Number(b.dataset.animSpeed) || 1;
+  });
 });
 
 // Линейка
@@ -2728,15 +3032,50 @@ btnRuler.addEventListener('click', () => {
   }
 });
 
-// Скриншот
-document.getElementById('btn-shot').addEventListener('click', () => {
+// Скриншот (чистый PNG + в локальном режиме — сохранить как превью в админку)
+function downloadCleanPng() {
   renderer.render(scene, camera);
   const a = document.createElement('a');
   a.download = `${slug}.png`;
   a.href = renderer.domElement.toDataURL('image/png');
   a.click();
-  showBanner('Скриншот сохранён', 1800);
+  showBanner('Чистый PNG-скриншот сохранён', 1800);
+}
+
+btnShotDock.addEventListener('click', () => {
+  if (viewerMode === 'local' && shotPopoverEl) {
+    const willOpen = shotPopoverEl.classList.contains('hidden');
+    closeAllDockPopovers(willOpen ? shotPopoverEl : null);
+    shotPopoverEl.classList.toggle('hidden', !willOpen);
+    btnShotDock.classList.toggle('active', willOpen);
+  } else {
+    downloadCleanPng();
+  }
 });
+document.getElementById('btn-shot-close')?.addEventListener('click', () => closeAllDockPopovers(null));
+document.getElementById('btn-shot-png')?.addEventListener('click', () => {
+  closeAllDockPopovers(null);
+  downloadCleanPng();
+});
+const btnShotThumb = document.getElementById('btn-shot-thumb');
+if (btnShotThumb && viewerMode === 'local') {
+  btnShotThumb.style.display = 'inline-flex';
+  btnShotThumb.addEventListener('click', async () => {
+    closeAllDockPopovers(null);
+    renderer.render(scene, camera);
+    renderer.domElement.toBlob(async (blob) => {
+      if (!blob) return;
+      try {
+        const res = await fetch(`/api/models/${encodeURIComponent(slug)}/thumb`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/png' },
+          body: blob,
+        });
+        if (res.ok) showBanner('Мини-превью модели обновлено в админке!', 2200);
+      } catch {}
+    }, 'image/png');
+  });
+}
 
 // Панель «Состав»
 const sidePanel = document.getElementById('side-panel');
@@ -2745,6 +3084,7 @@ const viewCubeWrap = document.getElementById('viewcube-wrap');
 btnPanel.addEventListener('click', () => {
   const isClosed = sidePanel.classList.toggle('hidden');
   btnPanel.classList.toggle('active', !isClosed);
+  if (!isClosed && commentsCtrl) commentsCtrl.closePanel();
   if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', !isClosed);
 });
 document.getElementById('btn-close-panel').addEventListener('click', () => {
@@ -2773,8 +3113,15 @@ helpModalBg.addEventListener('click', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  const aspect = window.innerWidth / window.innerHeight;
+  perspCamera.aspect = aspect;
+  perspCamera.updateProjectionMatrix();
+  if (isOrthoCamera) {
+    const halfH = (orthoCamera.top - orthoCamera.bottom) / 2;
+    orthoCamera.left = -halfH * aspect;
+    orthoCamera.right = halfH * aspect;
+    orthoCamera.updateProjectionMatrix();
+  }
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (isDark) {
     const tex = rebuildDarkBgTexture();
@@ -2834,10 +3181,45 @@ async function init() {
     setCameraView('iso', true);
     populateSidePanel(rootRecs, currentMatMap);
 
-    if (animatedItems.length > 0) btnAnim.style.display = 'inline-flex';
+    if (animatedItems.length > 0) {
+      btnAnim.style.display = 'inline-flex';
+      populateAnimPopover();
+    }
     if (holeMeshes.length > 0) btnHoles.style.display = 'inline-flex';
 
-    showBanner('Клик по детали — размеры и свойства • Двойной клик по дверце — открыть', 4200);
+    // Инициализируем комментарии 💬 на 3D-модели
+    commentsCtrl = createCommentsController({
+      slug,
+      viewerMode,
+      basePath,
+      projectToScreen,
+      focusCameraOnPoint: (pt) => {
+        const curDir = camera.position.clone().sub(controls.target);
+        if (curDir.lengthSq() < 1e-4) curDir.set(0.62, 0.36, 0.85);
+        animateCameraToTarget(pt, curDir, Math.min(950, Math.max(420, curDir.length() * 0.65)), false);
+      },
+      showBanner,
+      onPanelToggle: (open) => {
+        if (open) {
+          sidePanel.classList.add('hidden');
+          btnPanel.classList.remove('active');
+        }
+        if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', open || !sidePanel.classList.contains('hidden'));
+      },
+    });
+    await commentsCtrl.load();
+
+    // Прямая ссылка на конкретную деталь (?part=<id>)
+    const urlPartId = new URLSearchParams(location.search).get('part');
+    if (urlPartId) {
+      const foundRec = allNodeRecords.find((r) => String(r.id) === urlPartId);
+      if (foundRec) {
+        selectRecord(foundRec);
+        focusCameraOnRecord(foundRec);
+      }
+    }
+
+    showBanner('Клик по детали — свойства и Присадка -R • ПКМ — быстрое меню', 4200);
     loaderEl.classList.add('hidden');
   } catch (err) {
     loaderText.textContent = `Ошибка: ${err.message}`;
@@ -2856,6 +3238,7 @@ function animate() {
   updateAnimations(dt);
   controls.update();
   if (cadDimLabels.length > 0) updateCadDimLabels();
+  if (commentsCtrl) commentsCtrl.updatePinPositions();
   renderer.render(scene, camera);
   if (viewCubeRender) viewCubeRender();
   if (rulerActive && rulerStartPt) {

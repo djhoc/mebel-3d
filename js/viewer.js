@@ -608,7 +608,8 @@ function createMaterialLibrary(sceneMaterials, config) {
     }
 
     let baseColor;
-    if (preset && preset.color) baseColor = new THREE.Color(preset.color);
+    if (m.customColor) baseColor = new THREE.Color(m.customColor);
+    else if (preset && preset.color) baseColor = new THREE.Color(preset.color);
     else if (m.colorInt != null && m.colorInt > 0) baseColor = new THREE.Color(intColorToHex(m.colorInt));
     else if (presets.DEFAULT && presets.DEFAULT.color) baseColor = new THREE.Color(presets.DEFAULT.color);
     else baseColor = hashColor(m.name || m.id);
@@ -637,18 +638,20 @@ function createMaterialLibrary(sceneMaterials, config) {
       matOpts.emissiveIntensity = 0.25;
     }
 
-    // 1. Сначала точная текстура, автоматически привязанная из БАЗИС-Мебельщика (m.texFile)
+    // 1. Если пользователь явно отключил текстуру (чистая эмаль/цвет) — не вешаем текстуру
     let texMatch = null;
-    if (m.texFile) {
-      const exact = textures.find((t) => t.file.toLowerCase() === String(m.texFile).toLowerCase());
-      texMatch = exact || {
-        file: m.texFile,
-        url: viewerMode === 'static' ? `textures/${encodeURIComponent(m.texFile)}` : `/textures/${encodeURIComponent(m.texFile)}`,
-      };
-    }
-    // 2. Если нет точной — ищем по имени/артикулу/тегам
-    if (!texMatch) {
-      texMatch = findBestTexture(nameLower, artLower);
+    if (!m.noTexture) {
+      if (m.texFile) {
+        const exact = textures.find((t) => t.file.toLowerCase() === String(m.texFile).toLowerCase());
+        texMatch = exact || {
+          file: m.texFile,
+          url: viewerMode === 'static' ? `textures/${encodeURIComponent(m.texFile)}` : `/textures/${encodeURIComponent(m.texFile)}`,
+        };
+      }
+      // 2. Если нет точной — ищем по имени/артикулу/тегам
+      if (!texMatch) {
+        texMatch = findBestTexture(nameLower, artLower);
+      }
     }
 
     let loadedTex = null;
@@ -2651,8 +2654,51 @@ function populateSidePanel(rootRecs, matMap) {
     matContainer.append(hRow);
   }
 
+  const QUICK_ENAMELS = [
+    { name: 'Белый RAL 9003', hex: '#f4f4f2' },
+    { name: 'Тёплый RAL 9010', hex: '#f1ece2' },
+    { name: 'Кремовый RAL 1013', hex: '#eae3d2' },
+    { name: 'Кашемир', hex: '#cfc5b8' },
+    { name: 'Светло-серый RAL 7035', hex: '#cfd4d8' },
+    { name: 'Серый шёлк', hex: '#9ea4ac' },
+    { name: 'Графит RAL 7016', hex: '#383e46' },
+    { name: 'Чёрный матовый', hex: '#23262b' },
+  ];
+
+  const maxAnisoMat = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 4);
+
+  function applyLiveColorToMat(mat, hex, swEl) {
+    const col = new THREE.Color(hex);
+    mat.userData.baseColorObj = col.clone();
+    mat.userData.baseColorHex = '#' + col.getHexString();
+    mat.userData.loadedTex = null;
+    mat.map = null;
+    mat.color.copy(col);
+    mat.needsUpdate = true;
+    if (swEl) swEl.style.background = mat.userData.baseColorHex;
+    refreshMaterialModes();
+  }
+
+  function applyLiveTextureToMat(mat, texUrl, swEl) {
+    const tex = textureLoader.load(texUrl);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAnisoMat;
+    mat.userData.loadedTex = tex;
+    mat.map = showTextures ? tex : null;
+    mat.color.copy(showTextures ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
+    mat.needsUpdate = true;
+    if (swEl) {
+      swEl.style.backgroundImage = `url("${texUrl}")`;
+      swEl.style.backgroundSize = 'cover';
+    }
+    refreshMaterialModes();
+  }
+
   for (const mat of matMap.values()) {
-    const row = document.createElement('label');
+    const itemWrap = document.createElement('div');
+    const row = document.createElement('div');
     row.className = 'tree-row';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
@@ -2675,7 +2721,127 @@ function populateSidePanel(rootRecs, matMap) {
     cnt.className = 'tree-badge';
     cnt.textContent = mat.userData.meshes.length;
     row.append(cb, sw, span, cnt);
-    matContainer.append(row);
+
+    // В локальном режиме добавляем кнопку 🎨 — мгновенная смена цвета/текстуры из каталога БАЗИСа
+    if (viewerMode === 'local') {
+      const pickBtn = document.createElement('button');
+      pickBtn.type = 'button';
+      pickBtn.className = 'mat-pick-btn';
+      pickBtn.title = 'Выбрать цвет эмали или текстуру из БАЗИСа (2500+ декоров)';
+      pickBtn.textContent = '🎨';
+      row.append(pickBtn);
+
+      const pickerBox = document.createElement('div');
+      pickerBox.className = 'mat-picker-box hidden';
+      pickerBox.innerHTML = `
+        <div class="mat-enamels"></div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <input type="color" class="mp-color" value="${mat.userData.baseColorHex}" title="Свой цвет эмали" />
+          <button type="button" class="mini-btn mp-clear-tex" style="flex:1">Чистый цвет (без текстуры)</button>
+        </div>
+        <div style="display:flex;gap:5px">
+          <input type="search" class="panel-search mp-q" placeholder="Текстура БАЗИСа: Egger, H1714, U899, RAL, дуб…" style="padding:5px 8px;font-size:11.5px" />
+          <button type="button" class="mini-btn primary mp-find">Найти</button>
+        </div>
+        <div class="mp-results"></div>
+      `;
+
+      const enamelsWrap = pickerBox.querySelector('.mat-enamels');
+      for (const en of QUICK_ENAMELS) {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'mp-enamel-dot';
+        dot.title = en.name;
+        dot.style.background = en.hex;
+        dot.addEventListener('click', async () => {
+          sw.style.backgroundImage = '';
+          applyLiveColorToMat(mat, en.hex, sw);
+          pickerBox.querySelector('.mp-color').value = en.hex;
+          await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ materialId: mat.userData.id, customColor: en.hex, texFile: '' }),
+          });
+          showBanner(`${mat.userData.name}: ${en.name}`, 1800);
+        });
+        enamelsWrap.append(dot);
+      }
+
+      const colorInput = pickerBox.querySelector('.mp-color');
+      colorInput.addEventListener('input', () => {
+        sw.style.backgroundImage = '';
+        applyLiveColorToMat(mat, colorInput.value, sw);
+      });
+      colorInput.addEventListener('change', async () => {
+        await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ materialId: mat.userData.id, customColor: colorInput.value, texFile: '' }),
+        });
+        showBanner(`Цвет сохранён для «${mat.userData.name}»`, 1800);
+      });
+
+      pickerBox.querySelector('.mp-clear-tex').addEventListener('click', async () => {
+        sw.style.backgroundImage = '';
+        applyLiveColorToMat(mat, colorInput.value, sw);
+        await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ materialId: mat.userData.id, customColor: colorInput.value, texFile: '' }),
+        });
+        showBanner('Текстура убрана — оставлен чистый цвет', 1800);
+      });
+
+      const qInput = pickerBox.querySelector('.mp-q');
+      const resBox = pickerBox.querySelector('.mp-results');
+      async function runMatTexSearch() {
+        resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Поиск в БАЗИСе…</div>';
+        try {
+          const r = await fetch(`/api/bazis-textures/search?q=${encodeURIComponent(qInput.value.trim())}&limit=18`);
+          const d = await r.json();
+          resBox.innerHTML = '';
+          if (!d.items || !d.items.length) {
+            resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Ничего не найдено</div>';
+            return;
+          }
+          for (const it of d.items) {
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'mp-tex-tile';
+            tile.title = `${it.category} / ${it.stem}`;
+            tile.innerHTML = `<img src="/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}" alt=""><span></span>`;
+            tile.querySelector('span').textContent = it.stem;
+            tile.addEventListener('click', async () => {
+              const prevUrl = `/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}`;
+              applyLiveTextureToMat(mat, prevUrl, sw);
+              const resp = await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ materialId: mat.userData.id, bazisRelPath: it.relPath }),
+              });
+              if (resp.ok) {
+                showBanner(`Назначено: ${it.category} / ${it.stem} (сохранено!)`, 2200);
+              }
+            });
+            resBox.append(tile);
+          }
+        } catch {
+          resBox.innerHTML = '<div style="font-size:11px;color:#dc2626;padding:4px">Ошибка поиска</div>';
+        }
+      }
+      pickerBox.querySelector('.mp-find').addEventListener('click', runMatTexSearch);
+      qInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runMatTexSearch(); });
+
+      pickBtn.addEventListener('click', () => {
+        const opening = pickerBox.classList.toggle('hidden') === false;
+        if (opening && !resBox.childElementCount) runMatTexSearch();
+      });
+
+      itemWrap.append(row, pickerBox);
+    } else {
+      itemWrap.append(row);
+    }
+    matContainer.append(itemWrap);
   }
 }
 

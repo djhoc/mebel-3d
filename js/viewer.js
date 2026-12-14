@@ -6,7 +6,9 @@ import {
   createTouchLoupe,
   createDetailRController,
   createCommentsController,
-} from './viewer-extras.js?v=25';
+  createAssemblyController,
+  createQrScannerController,
+} from './viewer-extras.js?v=29';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -660,6 +662,8 @@ function createMaterialLibrary(sceneMaterials, config) {
       loadedTex = textureLoader.load(texUrl);
       loadedTex.wrapS = THREE.RepeatWrapping;
       loadedTex.wrapT = THREE.RepeatWrapping;
+      loadedTex.center.set(0.5, 0.5);
+      if (m.texRotation) loadedTex.rotation = (Number(m.texRotation) * Math.PI) / 180;
       loadedTex.colorSpace = THREE.SRGBColorSpace;
       loadedTex.anisotropy = maxAniso;
       matOpts.map = loadedTex;
@@ -675,6 +679,7 @@ function createMaterialLibrary(sceneMaterials, config) {
       baseColorHex: '#' + baseColor.getHexString(),
       baseColorObj: baseColor.clone(),
       loadedTex,
+      texRotation: Number(m.texRotation) || 0,
       origOpacity: mat.opacity,
       origTransparent: mat.transparent,
       meshes: [],
@@ -689,24 +694,35 @@ const modelRoot = new THREE.Group();
 scene.add(modelRoot);
 
 const edgeLines = [];
+const hiddenEdgeLines = [];
 const animatedItems = [];
 const allMeshes = [];
 const allNodeRecords = []; // полная таблица узлов (блоки и детали)
 const holeMeshes = []; // слой отверстий присадки
 let showEdges = true;
+let isTechEdges = false;
 let isWireframe = false;
-let isXray = false;
 let isRoentgen = false;
 let showTextures = true;
 let showHoles = false;
+let hideFacadesOn = false;
+let hideHardwareOn = false;
+let hideWallsOn = false;
 let allOpen = false;
 let animSpeed = 1;
 let currentMatMap = null;
+let currentSceneMeta = null;
 
 const edgeMaterial = new THREE.LineBasicMaterial({
   color: 0x1f2937,
   transparent: true,
   opacity: 0.24,
+});
+const hiddenEdgeMaterial = new THREE.LineBasicMaterial({
+  color: 0x64748b,
+  transparent: true,
+  opacity: 0.16,
+  depthTest: false,
 });
 
 const holeMaterial = new THREE.MeshStandardMaterial({
@@ -782,6 +798,7 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
       dims: node.dims || null,
       edges: node.edges || null,
       isBlock: isContainer,
+      isHardware: node.geom?.kind === 'furnRef' || /крючок|ручк|петл|опор|штанга|направляющ|стяжк|винт|шуруп|подпят/i.test(node.name || ''),
       obj: group,
       animRecord: animRecord || (parentRecord ? parentRecord.animRecord : null),
       parent: parentRecord,
@@ -828,6 +845,10 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
           mesh.add(line);
           mesh.userData.edgesGeo = edgesGeo;
           edgeLines.push(line);
+          const hLine = new THREE.LineSegments(edgesGeo, hiddenEdgeMaterial);
+          hLine.visible = false;
+          mesh.add(hLine);
+          hiddenEdgeLines.push(hLine);
 
           if (node.geom.cuts && node.geom.cuts.length > 0) {
             const cutMesh = buildCutsMesh(node.geom.cuts, node.geom.thickness);
@@ -1343,18 +1364,23 @@ const clipPanelEl = document.getElementById('clip-panel');
 const viewPopoverEl = document.getElementById('view-popover');
 const bgPopoverEl = document.getElementById('bg-popover');
 const animPopoverEl = document.getElementById('anim-popover');
+const assemblyPopoverEl = document.getElementById('assembly-popover');
 const shotPopoverEl = document.getElementById('shot-popover');
 const btnClipDock = document.getElementById('btn-clip');
 const btnViewPopDock = document.getElementById('btn-view-pop');
 const btnBgPopDock = document.getElementById('btn-bg-pop');
+const btnAssemblyDock = document.getElementById('btn-assembly');
 const btnShotDock = document.getElementById('btn-shot');
 
 function closeAllDockPopovers(exceptEl = null) {
-  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl, animPopoverEl, shotPopoverEl]) {
+  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl, animPopoverEl, assemblyPopoverEl, shotPopoverEl]) {
     if (el && el !== exceptEl) el.classList.add('hidden');
   }
   btnViewPopDock.classList.toggle('active', !viewPopoverEl.classList.contains('hidden'));
   btnBgPopDock.classList.toggle('active', !bgPopoverEl.classList.contains('hidden'));
+  if (btnAssemblyDock && assemblyPopoverEl) {
+    btnAssemblyDock.classList.toggle('active', !assemblyPopoverEl.classList.contains('hidden') || Boolean(assemblyCtrl && assemblyCtrl.isActive()));
+  }
   if (btnShotDock && shotPopoverEl) btnShotDock.classList.toggle('active', !shotPopoverEl.classList.contains('hidden'));
   if (window.__syncClipBtnState) window.__syncClipBtnState();
 }
@@ -1592,6 +1618,12 @@ function checkAnyHidden() {
 }
 
 function showAllObjects() {
+  hideFacadesOn = false;
+  hideHardwareOn = false;
+  hideWallsOn = false;
+  document.getElementById('btn-hide-facades')?.classList.remove('active');
+  document.getElementById('btn-hide-hardware')?.classList.remove('active');
+  document.getElementById('btn-hide-walls')?.classList.remove('active');
   for (const rec of allNodeRecords) {
     rec.obj.visible = true;
     if (rec.treeCheckbox) rec.treeCheckbox.checked = true;
@@ -1637,10 +1669,12 @@ function isolateRecord(rec) {
   showBanner(`Изолировано: ${rec.name}`, 2000);
 }
 
-// ===== ДОП. КОНТРОЛЛЕРЫ: ЛУПА, ПРИСАДКА -R, КОММЕНТАРИИ 💬, ПКМ-МЕНЮ =====
+// ===== ДОП. КОНТРОЛЛЕРЫ: ЛУПА, ПРИСАДКА -R, КОММЕНТАРИИ 💬, СБОРКА, QR =====
 const touchLoupe = createTouchLoupe(renderer);
 const detailRCtrl = createDetailRController({ collectRecordMeshes, holeMeshes, showBanner });
 let commentsCtrl = null;
+let assemblyCtrl = null;
+let qrScannerCtrl = null;
 
 function copyLinkToRecord(rec) {
   if (!rec) return;
@@ -2311,6 +2345,10 @@ if (ctxMenuEl) {
     else if (act === 'detail-r') detailRCtrl.open(rec);
     else if (act === 'anim' && rec.animRecord) {
       rec.animRecord.target = rec.animRecord.target > 0.5 ? 0 : 1;
+    } else if (act === 'explode-block' && assemblyCtrl) {
+      assemblyCtrl.explodeBlock(rec);
+    } else if (act === 'toggle-facades') {
+      toggleHideFacades();
     } else if (act === 'hide') hideRecord(rec);
     else if (act === 'isolate') isolateRecord(rec);
     else if (act === 'show-all') showAllObjects();
@@ -2465,6 +2503,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Shift') { shiftPressed = true; updateOrthoBtnUI(); }
   if (e.key === 'Escape') {
     hideCtxMenu();
+    if (qrScannerCtrl && qrScannerCtrl.isOpen()) { qrScannerCtrl.close(); return; }
     if (detailRCtrl.isOpen()) { detailRCtrl.close(); return; }
     const helpBg = document.getElementById('help-modal-bg');
     if (!helpBg.classList.contains('hidden')) { helpBg.classList.add('hidden'); return; }
@@ -2722,125 +2761,177 @@ function populateSidePanel(rootRecs, matMap) {
     cnt.textContent = mat.userData.meshes.length;
     row.append(cb, sw, span, cnt);
 
-    // В локальном режиме добавляем кнопку 🎨 — мгновенная смена цвета/текстуры из каталога БАЗИСа
-    if (viewerMode === 'local') {
-      const pickBtn = document.createElement('button');
-      pickBtn.type = 'button';
-      pickBtn.className = 'mat-pick-btn';
-      pickBtn.title = 'Выбрать цвет эмали или текстуру из БАЗИСа (2500+ декоров)';
-      pickBtn.textContent = '🎨';
-      row.append(pickBtn);
+    // Кнопка 🎨 — смена цвета/текстуры материала (локально — с сохранением и базой БАЗИСа; в облаке — живая примерка)
+    const isLocalMode = viewerMode === 'local';
+    const cloudTextures = (window.__viewerConfig && window.__viewerConfig.textures) || [];
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.className = 'mat-pick-btn';
+    pickBtn.title = isLocalMode
+      ? 'Выбрать цвет эмали или текстуру из БАЗИСа (сохраняется в проект)'
+      : 'Примерить другой цвет эмали или текстуру';
+    pickBtn.textContent = '🎨';
+    row.append(pickBtn);
 
-      const pickerBox = document.createElement('div');
-      pickerBox.className = 'mat-picker-box hidden';
-      pickerBox.innerHTML = `
-        <div class="mat-enamels"></div>
-        <div style="display:flex;gap:6px;align-items:center">
-          <input type="color" class="mp-color" value="${mat.userData.baseColorHex}" title="Свой цвет эмали" />
-          <button type="button" class="mini-btn mp-clear-tex" style="flex:1">Чистый цвет (без текстуры)</button>
-        </div>
-        <div style="display:flex;gap:5px">
-          <input type="search" class="panel-search mp-q" placeholder="Текстура БАЗИСа: Egger, H1714, U899, RAL, дуб…" style="padding:5px 8px;font-size:11.5px" />
-          <button type="button" class="mini-btn primary mp-find">Найти</button>
-        </div>
-        <div class="mp-results"></div>
-      `;
+    const pickerBox = document.createElement('div');
+    pickerBox.className = 'mat-picker-box hidden';
+    pickerBox.innerHTML = `
+      <div class="mat-enamels"></div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <input type="color" class="mp-color" value="${mat.userData.baseColorHex}" title="Свой цвет эмали" />
+        <button type="button" class="mini-btn mp-rotate-tex" title="Повернуть направление волокон текстуры на 90°">↻ 90°</button>
+        <button type="button" class="mini-btn mp-clear-tex" style="flex:1">Без текстуры</button>
+      </div>
+      ${isLocalMode ? `
+      <div style="display:flex;gap:5px">
+        <input type="search" class="panel-search mp-q" placeholder="Текстура БАЗИСа: Egger, H1714, U899, RAL, дуб…" style="padding:5px 8px;font-size:11.5px" />
+        <button type="button" class="mini-btn primary mp-find">Найти</button>
+      </div>` : ''}
+      <div class="mp-results"></div>
+    `;
 
-      const enamelsWrap = pickerBox.querySelector('.mat-enamels');
-      for (const en of QUICK_ENAMELS) {
-        const dot = document.createElement('button');
-        dot.type = 'button';
-        dot.className = 'mp-enamel-dot';
-        dot.title = en.name;
-        dot.style.background = en.hex;
-        dot.addEventListener('click', async () => {
-          sw.style.backgroundImage = '';
-          applyLiveColorToMat(mat, en.hex, sw);
-          pickerBox.querySelector('.mp-color').value = en.hex;
+    const enamelsWrap = pickerBox.querySelector('.mat-enamels');
+    for (const en of QUICK_ENAMELS) {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'mp-enamel-dot';
+      dot.title = en.name;
+      dot.style.background = en.hex;
+      dot.addEventListener('click', async () => {
+        sw.style.backgroundImage = '';
+        applyLiveColorToMat(mat, en.hex, sw);
+        pickerBox.querySelector('.mp-color').value = en.hex;
+        if (isLocalMode) {
           await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ materialId: mat.userData.id, customColor: en.hex, texFile: '' }),
           });
-          showBanner(`${mat.userData.name}: ${en.name}`, 1800);
-        });
-        enamelsWrap.append(dot);
+          showBanner(`${mat.userData.name}: ${en.name} (сохранено!)`, 1800);
+        } else {
+          showBanner(`Примерка: ${en.name}`, 1500);
+        }
+      });
+      enamelsWrap.append(dot);
+    }
+
+    const colorInput = pickerBox.querySelector('.mp-color');
+    colorInput.addEventListener('input', () => {
+      sw.style.backgroundImage = '';
+      applyLiveColorToMat(mat, colorInput.value, sw);
+    });
+    colorInput.addEventListener('change', async () => {
+      if (!isLocalMode) return;
+      await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ materialId: mat.userData.id, customColor: colorInput.value, texFile: '' }),
+      });
+      showBanner(`Цвет сохранён для «${mat.userData.name}»`, 1800);
+    });
+
+    pickerBox.querySelector('.mp-rotate-tex')?.addEventListener('click', async () => {
+      if (!mat.userData.loadedTex) {
+        showBanner('Сначала выберите текстуру для этого материала', 1800);
+        return;
       }
+      mat.userData.texRotation = ((mat.userData.texRotation || 0) + 90) % 360;
+      mat.userData.loadedTex.center.set(0.5, 0.5);
+      mat.userData.loadedTex.rotation = (mat.userData.texRotation * Math.PI) / 180;
+      mat.userData.loadedTex.needsUpdate = true;
+      if (isLocalMode) {
+        await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ materialId: mat.userData.id, texRotation: mat.userData.texRotation }),
+        });
+      }
+      showBanner(`Текстура повёрнута: ${mat.userData.texRotation}°`, 1500);
+    });
 
-      const colorInput = pickerBox.querySelector('.mp-color');
-      colorInput.addEventListener('input', () => {
-        sw.style.backgroundImage = '';
-        applyLiveColorToMat(mat, colorInput.value, sw);
-      });
-      colorInput.addEventListener('change', async () => {
+    pickerBox.querySelector('.mp-clear-tex').addEventListener('click', async () => {
+      sw.style.backgroundImage = '';
+      applyLiveColorToMat(mat, colorInput.value, sw);
+      if (isLocalMode) {
         await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ materialId: mat.userData.id, customColor: colorInput.value, texFile: '' }),
         });
-        showBanner(`Цвет сохранён для «${mat.userData.name}»`, 1800);
-      });
+      }
+      showBanner('Текстура убрана — оставлен чистый цвет', 1800);
+    });
 
-      pickerBox.querySelector('.mp-clear-tex').addEventListener('click', async () => {
-        sw.style.backgroundImage = '';
-        applyLiveColorToMat(mat, colorInput.value, sw);
-        await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ materialId: mat.userData.id, customColor: colorInput.value, texFile: '' }),
-        });
-        showBanner('Текстура убрана — оставлен чистый цвет', 1800);
-      });
+    const resBox = pickerBox.querySelector('.mp-results');
+    async function runMatTexSearch() {
+      if (!isLocalMode) {
+        resBox.innerHTML = '';
+        if (!cloudTextures.length) return;
+        for (const t of cloudTextures) {
+          const texUrl = !/^https?:|^\//.test(t.url) ? `${basePath}${t.url}` : t.url;
+          const tile = document.createElement('button');
+          tile.type = 'button';
+          tile.className = 'mp-tex-tile';
+          tile.title = t.file;
+          tile.innerHTML = `<img src="${texUrl}" alt=""><span></span>`;
+          tile.querySelector('span').textContent = t.stem || t.file;
+          tile.addEventListener('click', () => {
+            applyLiveTextureToMat(mat, texUrl, sw);
+            showBanner(`Примерка: ${t.stem || t.file}`, 1600);
+          });
+          resBox.append(tile);
+        }
+        return;
+      }
 
       const qInput = pickerBox.querySelector('.mp-q');
-      const resBox = pickerBox.querySelector('.mp-results');
-      async function runMatTexSearch() {
-        resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Поиск в БАЗИСе…</div>';
-        try {
-          const r = await fetch(`/api/bazis-textures/search?q=${encodeURIComponent(qInput.value.trim())}&limit=18`);
-          const d = await r.json();
-          resBox.innerHTML = '';
-          if (!d.items || !d.items.length) {
-            resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Ничего не найдено</div>';
-            return;
-          }
-          for (const it of d.items) {
-            const tile = document.createElement('button');
-            tile.type = 'button';
-            tile.className = 'mp-tex-tile';
-            tile.title = `${it.category} / ${it.stem}`;
-            tile.innerHTML = `<img src="/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}" alt=""><span></span>`;
-            tile.querySelector('span').textContent = it.stem;
-            tile.addEventListener('click', async () => {
-              const prevUrl = `/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}`;
-              applyLiveTextureToMat(mat, prevUrl, sw);
-              const resp = await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ materialId: mat.userData.id, bazisRelPath: it.relPath }),
-              });
-              if (resp.ok) {
-                showBanner(`Назначено: ${it.category} / ${it.stem} (сохранено!)`, 2200);
-              }
-            });
-            resBox.append(tile);
-          }
-        } catch {
-          resBox.innerHTML = '<div style="font-size:11px;color:#dc2626;padding:4px">Ошибка поиска</div>';
+      resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Поиск в БАЗИСе…</div>';
+      try {
+        const r = await fetch(`/api/bazis-textures/search?q=${encodeURIComponent(qInput.value.trim())}&limit=18`);
+        const d = await r.json();
+        resBox.innerHTML = '';
+        if (!d.items || !d.items.length) {
+          resBox.innerHTML = '<div style="font-size:11px;color:var(--muted);padding:4px">Ничего не найдено</div>';
+          return;
         }
+        for (const it of d.items) {
+          const tile = document.createElement('button');
+          tile.type = 'button';
+          tile.className = 'mp-tex-tile';
+          tile.title = `${it.category} / ${it.stem}`;
+          tile.innerHTML = `<img src="/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}" alt=""><span></span>`;
+          tile.querySelector('span').textContent = it.stem;
+          tile.addEventListener('click', async () => {
+            const prevUrl = `/api/bazis-textures/preview?rel=${encodeURIComponent(it.relPath)}`;
+            applyLiveTextureToMat(mat, prevUrl, sw);
+            const resp = await fetch(`/api/models/${encodeURIComponent(slug)}/material`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ materialId: mat.userData.id, bazisRelPath: it.relPath }),
+            });
+            if (resp.ok) {
+              showBanner(`Назначено: ${it.category} / ${it.stem} (сохранено!)`, 2200);
+            }
+          });
+          resBox.append(tile);
+        }
+      } catch {
+        resBox.innerHTML = '<div style="font-size:11px;color:#dc2626;padding:4px">Ошибка поиска</div>';
       }
+    }
+
+    if (isLocalMode) {
+      const qInput = pickerBox.querySelector('.mp-q');
       pickerBox.querySelector('.mp-find').addEventListener('click', runMatTexSearch);
       qInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runMatTexSearch(); });
-
-      pickBtn.addEventListener('click', () => {
-        const opening = pickerBox.classList.toggle('hidden') === false;
-        if (opening && !resBox.childElementCount) runMatTexSearch();
-      });
-
-      itemWrap.append(row, pickerBox);
-    } else {
-      itemWrap.append(row);
     }
+
+    pickBtn.addEventListener('click', () => {
+      const opening = pickerBox.classList.toggle('hidden') === false;
+      if (opening && !resBox.childElementCount) runMatTexSearch();
+    });
+
+    itemWrap.append(row, pickerBox);
     matContainer.append(itemWrap);
   }
 }
@@ -2943,17 +3034,23 @@ document.getElementById('btn-bg-close').addEventListener('click', () => closeAll
 
 // Режимы внутри «Вид»
 const btnEdges = document.getElementById('btn-edges');
+const btnTechEdges = document.getElementById('btn-tech-edges');
 const btnWireframe = document.getElementById('btn-wireframe');
-const btnXray = document.getElementById('btn-xray');
 const btnRoentgen = document.getElementById('btn-roentgen');
 const btnTextures = document.getElementById('btn-textures');
 const btnHoles = document.getElementById('btn-holes');
 
 function updateEdgeStyle() {
-  if (isWireframe) {
+  if (isTechEdges) {
+    edgeMaterial.color.set(isDark ? 0xe2e8f0 : 0x0f172a);
+    edgeMaterial.opacity = 0.88;
+    hiddenEdgeMaterial.color.set(isDark ? 0x64748b : 0x94a3b8);
+    hiddenEdgeMaterial.opacity = 0.22;
+    hiddenEdgeMaterial.needsUpdate = true;
+  } else if (isWireframe) {
     edgeMaterial.color.set(isDark ? 0x94a3b8 : 0x1f2937);
     edgeMaterial.opacity = 0.72;
-  } else if (isXray || isRoentgen) {
+  } else if (isRoentgen) {
     edgeMaterial.color.set(0x111827);
     edgeMaterial.opacity = isDark ? 0.56 : 0.44;
   } else {
@@ -2980,16 +3077,17 @@ function refreshMaterialModes() {
         mat.transparent = true;
         mat.opacity = 0.35;
       }
+    } else if (isTechEdges) {
+      mat.colorWrite = true;
+      mat.transparent = true;
+      mat.opacity = 0.86;
+      mat.depthWrite = true;
+      mat.map = null;
+      mat.color.set(isDark ? '#1e293b' : '#f8fafc');
     } else if (isRoentgen) {
-      // Режим «Рентген»: полупрозрачность С СОХРАНЕНИЕМ реальных текстур материалов
       mat.colorWrite = true;
       mat.transparent = true;
-      mat.opacity = 0.44;
-      mat.depthWrite = false;
-    } else if (isXray) {
-      mat.colorWrite = true;
-      mat.transparent = true;
-      mat.opacity = 0.26;
+      mat.opacity = 0.34;
       mat.depthWrite = false;
     } else {
       mat.colorWrite = true;
@@ -2997,19 +3095,22 @@ function refreshMaterialModes() {
       mat.opacity = mat.userData.origOpacity;
       mat.depthWrite = true;
     }
-    if (mat.userData.loadedTex) {
-      // В режиме «Прозрачно» без Рентгена текстуры приглушаем, в «Рентгене» текстуры сохраняются!
-      const useTex = showTextures && (!isXray || isRoentgen);
-      mat.map = useTex ? mat.userData.loadedTex : null;
-      mat.color.copy(useTex ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
+    if (!isTechEdges) {
+      if (mat.userData.loadedTex) {
+        mat.map = showTextures ? mat.userData.loadedTex : null;
+        mat.color.copy(showTextures ? new THREE.Color('#ffffff') : mat.userData.baseColorObj);
+      } else {
+        mat.color.copy(mat.userData.baseColorObj);
+      }
     }
     mat.needsUpdate = true;
   }
   for (const m of allMeshes) {
-    m.castShadow = !isWireframe;
+    m.castShadow = !isWireframe && !isTechEdges;
   }
-  const effectiveEdges = showEdges || isWireframe;
+  const effectiveEdges = showEdges || isWireframe || isTechEdges;
   for (const l of edgeLines) l.visible = effectiveEdges;
+  for (const hl of hiddenEdgeLines) hl.visible = isTechEdges;
   updateEdgeStyle();
   if (window.__updateClipBounds) window.__updateClipBounds();
 }
@@ -3019,23 +3120,82 @@ btnEdges.addEventListener('click', () => {
   btnEdges.classList.toggle('active', showEdges);
   refreshMaterialModes();
 });
-btnWireframe.addEventListener('click', () => {
-  isWireframe = !isWireframe;
-  btnWireframe.classList.toggle('active', isWireframe);
+btnTechEdges?.addEventListener('click', () => {
+  isTechEdges = !isTechEdges;
+  if (isTechEdges) {
+    isWireframe = false; isRoentgen = false;
+    btnWireframe.classList.remove('active');
+    btnRoentgen?.classList.remove('active');
+  }
+  btnTechEdges.classList.toggle('active', isTechEdges);
   refreshMaterialModes();
 });
-btnXray.addEventListener('click', () => {
-  isXray = !isXray;
-  if (isXray) { isRoentgen = false; btnRoentgen?.classList.remove('active'); }
-  btnXray.classList.toggle('active', isXray);
+btnWireframe.addEventListener('click', () => {
+  isWireframe = !isWireframe;
+  if (isWireframe) { isTechEdges = false; btnTechEdges?.classList.remove('active'); }
+  btnWireframe.classList.toggle('active', isWireframe);
   refreshMaterialModes();
 });
 btnRoentgen?.addEventListener('click', () => {
   isRoentgen = !isRoentgen;
-  if (isRoentgen) { isXray = false; btnXray.classList.remove('active'); }
+  if (isRoentgen) { isTechEdges = false; btnTechEdges?.classList.remove('active'); }
   btnRoentgen.classList.toggle('active', isRoentgen);
   refreshMaterialModes();
 });
+
+// Быстрое скрытие в 1 клик: Фасады / Фурнитура / Стены
+function isFacadeNode(rec) {
+  if (!rec.meshes || !rec.meshes.length) return false;
+  if (/фасад|двер|створк|фронт/i.test(rec.name || '')) return true;
+  if (rec.animRecord && !/корпус|каркас|бок|дно|крыш|ящик.*дно|задн/i.test(rec.name || '')) return true;
+  return false;
+}
+function isWallNode(rec) {
+  if (!rec.meshes || !rec.meshes.length) return false;
+  return /стен|перегород|^пол$|пол\s|потолок|колонн/i.test(rec.name || '');
+}
+function applyQuickFilters() {
+  for (const rec of allNodeRecords) {
+    if (!rec.meshes || !rec.meshes.length) continue;
+    const hide =
+      (hideFacadesOn && isFacadeNode(rec)) ||
+      (hideHardwareOn && rec.isHardware) ||
+      (hideWallsOn && isWallNode(rec));
+    for (const m of rec.meshes) m.visible = !hide;
+    if (rec.treeCheckbox) rec.treeCheckbox.checked = !hide;
+  }
+  checkAnyHidden();
+  if (window.__updateClipBounds) window.__updateClipBounds();
+  if (bboxDimsVisible) rebuildBBoxDims();
+}
+function toggleHideFacades() {
+  hideFacadesOn = !hideFacadesOn;
+  document.getElementById('btn-hide-facades')?.classList.toggle('active', hideFacadesOn);
+  applyQuickFilters();
+  showBanner(hideFacadesOn ? 'Фасады скрыты — видно внутреннее наполнение' : 'Фасады показаны', 2000);
+}
+document.getElementById('btn-hide-facades')?.addEventListener('click', toggleHideFacades);
+document.getElementById('btn-hide-hardware')?.addEventListener('click', () => {
+  hideHardwareOn = !hideHardwareOn;
+  document.getElementById('btn-hide-hardware')?.classList.toggle('active', hideHardwareOn);
+  applyQuickFilters();
+  showBanner(hideHardwareOn ? 'Фурнитура скрыта — чистый корпус' : 'Фурнитура показана', 1800);
+});
+document.getElementById('btn-hide-walls')?.addEventListener('click', () => {
+  hideWallsOn = !hideWallsOn;
+  document.getElementById('btn-hide-walls')?.classList.toggle('active', hideWallsOn);
+  applyQuickFilters();
+  showBanner(hideWallsOn ? 'Стены и пол скрыты' : 'Стены и пол показаны', 1800);
+});
+
+// Поповер «Сборка»
+btnAssemblyDock?.addEventListener('click', () => {
+  const willOpen = assemblyPopoverEl.classList.contains('hidden');
+  closeAllDockPopovers(willOpen ? assemblyPopoverEl : null);
+  assemblyPopoverEl.classList.toggle('hidden', !willOpen);
+  btnAssemblyDock.classList.toggle('active', willOpen || Boolean(assemblyCtrl && assemblyCtrl.isActive()));
+});
+document.getElementById('btn-assembly-close')?.addEventListener('click', () => closeAllDockPopovers(null));
 btnTextures.addEventListener('click', () => {
   showTextures = !showTextures;
   btnTextures.classList.toggle('active', showTextures);
@@ -3304,7 +3464,9 @@ async function init() {
     if (!sceneRes.ok) throw new Error('Не удалось загрузить 3D-модель');
 
     const config = await cfgRes.json();
+    window.__viewerConfig = config;
     const sceneData = await sceneRes.json();
+    currentSceneMeta = sceneData.meta;
 
     const brand = config.brand || {};
     if (brand.accentColor) document.documentElement.style.setProperty('--accent', brand.accentColor);
@@ -3352,6 +3514,38 @@ async function init() {
       populateAnimPopover();
     }
     if (holeMeshes.length > 0) btnHoles.style.display = 'inline-flex';
+
+    // Инициализируем Сборку (Взрыв-схема + Бирки 3D) и QR-сканер
+    assemblyCtrl = createAssemblyController({
+      allNodeRecords,
+      computeRecordWorldBox,
+      isObjectVisibleWorld,
+      projectToScreen,
+      getModelCenter: () => modelCenter,
+      getModelSize: () => modelSize,
+      getSelectedRecord: () => selectedRecord,
+      selectRecord,
+      focusCameraOnRecord,
+      showBanner,
+      onExplodeChange: () => {
+        if (btnAssemblyDock && assemblyPopoverEl) {
+          btnAssemblyDock.classList.toggle('active', !assemblyPopoverEl.classList.contains('hidden') || assemblyCtrl.isActive());
+        }
+        if (window.__updateClipBounds) window.__updateClipBounds();
+      },
+    });
+
+    qrScannerCtrl = createQrScannerController({
+      allNodeRecords,
+      selectRecord,
+      focusCameraOnRecord,
+      showBanner,
+    });
+    document.getElementById('btn-qr-scan')?.addEventListener('click', () => {
+      closeAllDockPopovers(null);
+      qrScannerCtrl.open();
+    });
+    document.getElementById('tree-qr-btn')?.addEventListener('click', () => qrScannerCtrl.open());
 
     // Инициализируем комментарии 💬 на 3D-модели
     commentsCtrl = createCommentsController({
@@ -3405,6 +3599,7 @@ function animate() {
   controls.update();
   if (cadDimLabels.length > 0) updateCadDimLabels();
   if (commentsCtrl) commentsCtrl.updatePinPositions();
+  if (assemblyCtrl) assemblyCtrl.updateBadgePositions();
   renderer.render(scene, camera);
   if (viewCubeRender) viewCubeRender();
   if (rulerActive && rulerStartPt) {

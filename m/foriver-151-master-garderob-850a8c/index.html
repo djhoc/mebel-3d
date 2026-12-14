@@ -8,7 +8,7 @@
   <meta property="og:description" content="Интерактивный 3D-просмотр проекта «Форивер 151 Мастер Гардероб»" />
   <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/foriver-151-master-garderob-850a8c/thumb.png" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css?v=1797161566123" />
+  <link rel="stylesheet" href="../../css/style.css?v=1797274427484" />
   <script type="importmap">
     {
       "imports": {
@@ -26,8 +26,33 @@
 
   <div id="canvas-wrap"></div>
 
-  <!-- Слой 3D-пинов комментариев -->
+  <!-- Слой 3D-пинов комментариев и бирок позиций -->
   <div id="comment-pins-layer" class="comment-pins-layer"></div>
+  <div id="pos-badges-layer" class="comment-pins-layer"></div>
+
+  <!-- Модалка сканера QR-кода с бумажной бирки (TSC TE310 / KUZNECOV_100x50.brx) -->
+  <div id="qr-modal" class="detail-r-modal hidden">
+    <div class="qr-dialog">
+      <div class="detail-r-head">
+        <div>
+          <div class="detail-r-title">📷 Найти деталь по QR-коду с бирки</div>
+          <div class="detail-r-sub">Наведите камеру на QR-код бирки — деталь сразу подсветится в 3D</div>
+        </div>
+        <button id="qr-close-btn" class="panel-close" type="button">×</button>
+      </div>
+      <div class="qr-body">
+        <div class="qr-video-wrap">
+          <video id="qr-video" playsinline muted></video>
+          <div class="qr-scan-box"></div>
+          <div id="qr-cam-status" class="qr-cam-status">Запуск камеры…</div>
+        </div>
+        <div class="qr-manual-row">
+          <input id="qr-manual-input" class="panel-search" type="text" placeholder="Или введите код/позицию вручную (напр. 106 или 12_510X380)" />
+          <button id="qr-manual-btn" class="mini-btn primary" type="button">Найти</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Выносная круглая лупа для замеров пальцем на телефоне/планшете -->
   <div id="touch-loupe" class="touch-loupe hidden">
@@ -43,6 +68,8 @@
     <button type="button" class="ctx-item" data-act="detail-r">📐 Присадка детали (-R)</button>
     <button type="button" class="ctx-item" data-act="anim" id="ctx-anim" style="display:none">🚪 Открыть / Закрыть</button>
     <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item" data-act="explode-block">💥 Взрыв этого блока</button>
+    <button type="button" class="ctx-item" data-act="toggle-facades">🚪 Скрыть / Показать фасады</button>
     <button type="button" class="ctx-item" data-act="hide">👁 Скрыть деталь</button>
     <button type="button" class="ctx-item" data-act="isolate">🎯 Изолировать</button>
     <button type="button" class="ctx-item" data-act="show-all">✨ Показать все</button>
@@ -155,7 +182,30 @@
     <div id="anim-items-list" class="anim-items-list"></div>
   </section>
 
-  <!-- Поповер «Вид» (Отображение + Камера + Освещение + Температура) -->
+  <!-- Поповер «Сборка» (Взрыв-схема 0–100%, бирки позиций в 3D, сканер QR с бирки) -->
+  <section id="assembly-popover" class="dock-popover hidden">
+    <div class="pop-title">
+      <span>Режим сборщика</span>
+      <button id="btn-assembly-close" class="panel-close" type="button" title="Закрыть">×</button>
+    </div>
+    <div class="pop-hint">Разнесите панели в пространстве, включите номера позиций или найдите деталь по QR-коду бирки.</div>
+    <div class="light-slider-row">
+      <span>💥 Взрыв</span>
+      <input id="sl-explode" type="range" min="0" max="100" value="0" />
+      <span id="val-explode">0%</span>
+    </div>
+    <div class="chip-row">
+      <button id="btn-explode-all" class="chip-btn active" type="button">Вся модель</button>
+      <button id="btn-explode-block" class="chip-btn" type="button" title="Разнести только выбранный блок/шкаф">Выбранный блок</button>
+      <button id="btn-explode-reset" class="chip-btn" type="button">Собрать (0%)</button>
+    </div>
+    <div class="chip-row">
+      <button id="btn-pos-badges" class="chip-btn" type="button" title="Показать синие таблички номеров позиций прямо на 3D-деталях">🏷 Бирки позиций</button>
+      <button id="btn-qr-scan" class="chip-btn primary-chip" type="button" title="Отсканировать QR-код с бумажной бирки детали">📷 Сканер QR</button>
+    </div>
+  </section>
+
+  <!-- Поповер «Вид» (Отображение + Быстрые фильтры + Камера + Освещение + Температура) -->
   <section id="view-popover" class="dock-popover hidden">
     <div class="pop-title">
       <span>Отображение</span>
@@ -163,11 +213,18 @@
     </div>
     <div class="chip-row">
       <button class="chip-btn active" id="btn-edges" type="button">Контуры</button>
+      <button class="chip-btn" id="btn-tech-edges" type="button" title="Технический чертёжный вид: видимые рёбра чёрные, скрытые сзади — серые">Рёбра</button>
       <button class="chip-btn" id="btn-wireframe" type="button">Каркас</button>
-      <button class="chip-btn" id="btn-xray" type="button">Прозрачно</button>
-      <button class="chip-btn" id="btn-roentgen" type="button" title="Полупрозрачность с сохранением реальных текстур">Рентген</button>
+      <button class="chip-btn" id="btn-roentgen" type="button" title="Полупрозрачный режим с сохранением текстур и видимой присадкой">Рентген</button>
       <button class="chip-btn active" id="btn-textures" type="button">Текстуры</button>
       <button class="chip-btn" id="btn-holes" type="button" style="display:none">Присадка</button>
+    </div>
+
+    <div class="pop-title" style="margin-top:2px"><span>Быстро скрыть</span></div>
+    <div class="chip-row">
+      <button class="chip-btn" id="btn-hide-facades" type="button" title="Скрыть все фасады и дверцы, чтобы увидеть внутреннее наполнение">🚪 Без фасадов</button>
+      <button class="chip-btn" id="btn-hide-hardware" type="button" title="Скрыть мелкую фурнитуру (ускоряет работу на телефонах)">🔩 Без фурнитуры</button>
+      <button class="chip-btn" id="btn-hide-walls" type="button" title="Скрыть стены и пол помещения">🧱 Без стен</button>
     </div>
 
     <div class="pop-title" style="margin-top:2px"><span>Камера</span></div>
@@ -282,7 +339,10 @@
       <button id="btn-close-panel" class="panel-close" title="Закрыть">×</button>
     </div>
     <div class="panel-tools" id="panel-objects-tools">
-      <input id="tree-search" class="panel-search" type="search" placeholder="Поиск по позиции (12) или названию…" />
+      <div style="display:flex;gap:6px">
+        <input id="tree-search" class="panel-search" type="search" placeholder="Поиск по позиции (12) или названию…" style="flex:1" />
+        <button id="tree-qr-btn" class="mini-btn primary" type="button" title="Найти деталь по QR-коду с бирки">📷 QR</button>
+      </div>
       <div class="seg-switch">
         <button class="seg-btn active" id="mode-part-btn" type="button">Клик: Деталь</button>
         <button class="seg-btn" id="mode-block-btn" type="button">Клик: Блок</button>
@@ -375,7 +435,8 @@
   <!-- Компактная нижняя панель инструментов -->
   <nav class="dock">
     <button class="dock-btn" id="btn-anim" style="display:none" title="Открыть / закрыть дверцы и ящики (ползунок и скорость)">Открыть</button>
-    <button class="dock-btn" id="btn-view-pop" title="Контуры, каркас, рентген, текстуры, присадка, камера и свет">Вид</button>
+    <button class="dock-btn" id="btn-view-pop" title="Внешний вид, скрыть фасады/фурнитуру, рёбра, рентген, камера и свет">Вид</button>
+    <button class="dock-btn" id="btn-assembly" title="Взрыв-схема, бирки позиций на деталях и сканер QR с бирки">Сборка</button>
     <button class="dock-btn" id="btn-clip" title="Разрез модели по осям X, Y, Z">Разрез</button>
     <button class="dock-btn" id="btn-ruler" title="Магнитная линейка, расстояние между деталями и габариты">Линейка</button>
     <div class="dock-sep"></div>
@@ -383,6 +444,6 @@
     <button class="dock-btn" id="btn-shot" title="Сохранить чистый PNG-скриншот">Фото</button>
   </nav>
 
-  <script type="module" src="../../js/viewer.js?v=1797161566123"></script>
+  <script type="module" src="../../js/viewer.js?v=1797274427484"></script>
 </body>
 </html>

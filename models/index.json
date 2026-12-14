@@ -1,5 +1,20 @@
 [
   {
+    "slug": "vill-taurs-56dab2",
+    "title": "Вилл таурс",
+    "note": "",
+    "folder": "",
+    "author": "Евгений",
+    "originalFilename": "Вилл таурс.b3d",
+    "hasThumb": true,
+    "meshCount": 101,
+    "animCount": 7,
+    "materialCount": 11,
+    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/vill-taurs-56dab2/",
+    "createdAt": "2026-12-11T14:14:16.576Z",
+    "updatedAt": "2026-12-14T19:01:47.861Z"
+  },
+  {
     "slug": "lion-prihozhaya",
     "title": "Лион Прихожая",
     "note": "",
@@ -13,20 +28,6 @@
     "publicUrl": "https://Djhoc.github.io/mebel-3d/m/lion-prihozhaya/",
     "createdAt": "2026-12-06T12:26:57.918Z",
     "updatedAt": "2026-12-13T11:57:13.153Z"
-  },
-  {
-    "slug": "vill-taurs-56dab2",
-    "title": "Вилл таурс",
-    "note": "",
-    "author": "Евгений",
-    "originalFilename": "Вилл таурс.b3d",
-    "hasThumb": true,
-    "meshCount": 101,
-    "animCount": 7,
-    "materialCount": 11,
-    "publicUrl": "https://Djhoc.github.io/mebel-3d/m/vill-taurs-56dab2/",
-    "createdAt": "2026-12-11T14:14:16.576Z",
-    "updatedAt": "2026-12-11T14:14:16.576Z"
   },
   {
     "slug": "foriver-151-master-garderob-850a8c",

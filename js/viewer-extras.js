@@ -756,3 +756,572 @@ export function createCommentsController({
     isOpen: () => !panelEl.classList.contains('hidden'),
   };
 }
+
+
+/**
+ * ===== РЕЖИМ СБОРЩИКА: ВЗРЫВ-СХЕМА (0–100%) + СИНИЕ БИРКИ ПОЗИЦИЙ В 3D =====
+ */
+export function createAssemblyController({
+  allNodeRecords,
+  computeRecordWorldBox,
+  isObjectVisibleWorld,
+  projectToScreen,
+  getModelCenter,
+  getModelSize,
+  getSelectedRecord,
+  selectRecord,
+  focusCameraOnRecord,
+  showBanner,
+  onExplodeChange,
+}) {
+  const slExplode = document.getElementById('sl-explode');
+  const valExplode = document.getElementById('val-explode');
+  const btnAll = document.getElementById('btn-explode-all');
+  const btnBlock = document.getElementById('btn-explode-block');
+  const btnReset = document.getElementById('btn-explode-reset');
+  const btnBadges = document.getElementById('btn-pos-badges');
+  const badgesLayer = document.getElementById('pos-badges-layer');
+
+  let explodeScope = 'all'; // 'all' | 'block'
+  let explodeTargetBlock = null;
+  let explodePct = 0;
+  let badgesManual = false;
+  let badgesAutoFromExplode = false;
+  const origPositions = new Map();
+  const explodeVectors = new Map(); // rec -> local offset Vector3 at 100%
+  const badgeItems = []; // [{ rec, el }]
+
+  function ensureOrigPos(rec) {
+    if (!origPositions.has(rec)) {
+      origPositions.set(rec, rec.obj.position.clone());
+    }
+  }
+
+  function resetAllPositions() {
+    for (const [rec, orig] of origPositions.entries()) {
+      rec.obj.position.copy(orig);
+    }
+  }
+
+  function computeExplodeVectors() {
+    resetAllPositions();
+    explodeVectors.clear();
+
+    let scopeRecs;
+    let centerWorld;
+    let spanSize;
+
+    if (explodeScope === 'block' && explodeTargetBlock) {
+      const box = computeRecordWorldBox(explodeTargetBlock);
+      if (box.isEmpty()) return;
+      centerWorld = box.getCenter(new THREE.Vector3());
+      const sz = box.getSize(new THREE.Vector3());
+      spanSize = Math.max(sz.x, sz.y, sz.z, 300);
+      scopeRecs = [];
+      (function collectLeaf(r) {
+        if (r.meshes && r.meshes.length > 0) scopeRecs.push(r);
+        for (const ch of r.children || []) collectLeaf(ch);
+      })(explodeTargetBlock);
+    } else {
+      centerWorld = getModelCenter().clone();
+      const sz = getModelSize();
+      spanSize = Math.max(sz.x, sz.y, sz.z, 500);
+      scopeRecs = allNodeRecords.filter((r) => r.meshes && r.meshes.length > 0 && !/стен|пол$|потолок|перегород/i.test(r.name || ''));
+    }
+
+    const maxShift = Math.min(900, Math.max(220, spanSize * 0.42));
+    const invParentQuat = new THREE.Quaternion();
+    const parentScale = new THREE.Vector3();
+
+    for (const rec of scopeRecs) {
+      ensureOrigPos(rec);
+      const box = computeRecordWorldBox(rec);
+      if (box.isEmpty()) continue;
+      const partCenter = box.getCenter(new THREE.Vector3());
+      const deltaWorld = partCenter.clone().sub(centerWorld);
+      const dist = deltaWorld.length();
+      if (dist < 1e-2) {
+        deltaWorld.set(0, 1, 0);
+      } else {
+        deltaWorld.divideScalar(dist);
+      }
+      // Чем дальше деталь от центра (или пропорционально расстоянию), тем ровнее "шар" без пересечений
+      const weight = Math.min(1.25, 0.35 + (dist / Math.max(spanSize * 0.5, 1)) * 0.9);
+      const shiftWorld = deltaWorld.multiplyScalar(maxShift * weight);
+
+      // Переводим мировой вектор сдвига в локальные координаты родителя rec.obj.parent
+      const parent = rec.obj.parent;
+      if (parent) {
+        parent.updateWorldMatrix(true, false);
+        parent.getWorldQuaternion(invParentQuat).invert();
+        parent.getWorldScale(parentScale);
+        shiftWorld.applyQuaternion(invParentQuat);
+        if (Math.abs(parentScale.x) > 1e-4) shiftWorld.x /= parentScale.x;
+        if (Math.abs(parentScale.y) > 1e-4) shiftWorld.y /= parentScale.y;
+        if (Math.abs(parentScale.z) > 1e-4) shiftWorld.z /= parentScale.z;
+      }
+      explodeVectors.set(rec, shiftWorld);
+    }
+  }
+
+  function applyExplode(pct) {
+    explodePct = Math.max(0, Math.min(100, Number(pct) || 0));
+    if (slExplode) slExplode.value = String(Math.round(explodePct));
+    if (valExplode) valExplode.textContent = `${Math.round(explodePct)}%`;
+
+    if (explodePct > 0 && explodeVectors.size === 0) {
+      computeExplodeVectors();
+    }
+
+    const k = explodePct / 100;
+    if (k === 0) {
+      resetAllPositions();
+      explodeVectors.clear();
+    } else {
+      for (const [rec, vec] of explodeVectors.entries()) {
+        const orig = origPositions.get(rec);
+        if (orig) rec.obj.position.copy(orig).addScaledVector(vec, k);
+      }
+    }
+
+    // Автоматически включаем бирки позиций при взрыве > 12%
+    const nextAuto = explodePct >= 12;
+    if (nextAuto !== badgesAutoFromExplode) {
+      badgesAutoFromExplode = nextAuto;
+      rebuildBadges();
+    }
+    if (onExplodeChange) onExplodeChange(explodePct);
+  }
+
+  function isBadgesVisible() {
+    return badgesManual || badgesAutoFromExplode;
+  }
+
+  function rebuildBadges() {
+    if (!badgesLayer) return;
+    badgesLayer.innerHTML = '';
+    badgeItems.length = 0;
+    btnBadges?.classList.toggle('active', isBadgesVisible());
+    if (!isBadgesVisible()) return;
+
+    const candidates = allNodeRecords.filter(
+      (r) =>
+        r.meshes &&
+        r.meshes.length > 0 &&
+        r.pos &&
+        !/стен|пол$|потолок/i.test(r.name || '')
+    );
+
+    // Если позиций нет — показываем номера для крупных панелей
+    const list = candidates.length > 0
+      ? candidates
+      : allNodeRecords.filter((r) => r.meshes && r.meshes.length > 0 && !/стен|пол$|потолок|шуруп|винт|стяжк|евровинт/i.test(r.name || '')).slice(0, 40);
+
+    for (const rec of list) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pos-badge-3d';
+      btn.textContent = rec.pos ? `#${rec.pos}` : rec.name.slice(0, 10);
+      btn.title = `${rec.pos ? `[Поз. ${rec.pos}] ` : ''}${rec.name}`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        selectRecord(rec);
+        focusCameraOnRecord(rec);
+      });
+      badgesLayer.append(btn);
+      badgeItems.push({ rec, el: btn });
+    }
+  }
+
+  function updateBadgePositions() {
+    if (!isBadgesVisible() || badgeItems.length === 0) return;
+    const center = new THREE.Vector3();
+    for (const item of badgeItems) {
+      const vis = item.rec.meshes.some((m) => isObjectVisibleWorld(m));
+      if (!vis) { item.el.style.display = 'none'; continue; }
+      const box = computeRecordWorldBox(item.rec);
+      if (box.isEmpty()) { item.el.style.display = 'none'; continue; }
+      box.getCenter(center);
+      const scr = projectToScreen(center);
+      if (!scr || scr.z > 1) {
+        item.el.style.display = 'none';
+      } else {
+        item.el.style.display = 'inline-block';
+        item.el.style.left = `${scr.x}px`;
+        item.el.style.top = `${scr.y}px`;
+      }
+    }
+  }
+
+  function setScope(scope, explicitBlock = null) {
+    explodeScope = scope;
+    if (scope === 'block') {
+      const sel = explicitBlock || getSelectedRecord();
+      explodeTargetBlock = sel ? (sel.blockRecord || sel) : null;
+      if (!explodeTargetBlock) {
+        explodeScope = 'all';
+        showBanner('Сначала кликните по любому шкафу/блоку, чтобы взорвать только его', 2400);
+      }
+    } else {
+      explodeTargetBlock = null;
+    }
+    btnAll?.classList.toggle('active', explodeScope === 'all');
+    btnBlock?.classList.toggle('active', explodeScope === 'block');
+    explodeVectors.clear();
+    if (explodePct > 0) applyExplode(explodePct);
+  }
+
+  slExplode?.addEventListener('input', () => applyExplode(slExplode.value));
+  btnAll?.addEventListener('click', () => setScope('all'));
+  btnBlock?.addEventListener('click', () => setScope('block'));
+  btnReset?.addEventListener('click', () => {
+    badgesAutoFromExplode = false;
+    applyExplode(0);
+    rebuildBadges();
+  });
+  btnBadges?.addEventListener('click', () => {
+    badgesManual = !badgesManual;
+    rebuildBadges();
+  });
+
+  return {
+    applyExplode,
+    explodeBlock: (rec) => {
+      setScope('block', rec);
+      applyExplode(55);
+      showBanner(`Взрыв блока: ${(rec.blockRecord || rec).name}`, 2000);
+    },
+    updateBadgePositions,
+    isActive: () => explodePct > 0 || isBadgesVisible(),
+  };
+}
+
+/**
+ * ===== АВТОРАЗМЕРЫ: СТИКЕРЫ НА ФАСАДАХ + ПРОЁМЫ В СВЕТУ МЕЖДУ ПОЛКАМИ =====
+ */
+export function createAutoDimsController({
+  allNodeRecords,
+  computeRecordWorldBox,
+  isObjectVisibleWorld,
+  projectToScreen,
+  getSelectedRecord,
+  showBanner,
+}) {
+  const layer = document.getElementById('auto-dims-layer');
+  let active = false;
+  const items = []; // [{ worldPos, el }]
+
+  function isFacadeRecord(rec) {
+    if (!rec.meshes || !rec.meshes.length) return false;
+    if (/фасад|двер|створк|фронт/i.test(rec.name || '')) return true;
+    if (rec.animRecord && !/корпус|каркас|бок|дно|крыш/i.test(rec.name || '')) return true;
+    return false;
+  }
+
+  function rebuild() {
+    if (!layer) return;
+    layer.innerHTML = '';
+    items.length = 0;
+    if (!active) return;
+
+    const sel = getSelectedRecord();
+    // 1. Если выбрана деталь (например полка или панель) — показываем чистые проёмы сверху и снизу!
+    if (sel && sel.meshes && sel.meshes.length > 0) {
+      const selBox = computeRecordWorldBox(sel);
+      if (!selBox.isEmpty()) {
+        const selCenter = selBox.getCenter(new THREE.Vector3());
+        const selSz = selBox.getSize(new THREE.Vector3());
+        const isHorizShelf = selSz.y <= Math.min(selSz.x, selSz.z) * 0.45;
+        let gapAbove = null;
+        let gapBelow = null;
+
+        if (isHorizShelf) {
+          for (const other of allNodeRecords) {
+            if (other === sel || !other.meshes || !other.meshes.length) continue;
+            if (!other.meshes.some((m) => isObjectVisibleWorld(m))) continue;
+            if (/стен|пол$|потолок/i.test(other.name || '')) continue;
+            const ob = computeRecordWorldBox(other);
+            if (ob.isEmpty()) continue;
+            // Перекрытие по X и Z
+            const overlapX = Math.min(selBox.max.x, ob.max.x) - Math.max(selBox.min.x, ob.min.x);
+            const overlapZ = Math.min(selBox.max.z, ob.max.z) - Math.max(selBox.min.z, ob.min.z);
+            if (overlapX < 40 || overlapZ < 40) continue;
+
+            if (ob.min.y >= selBox.max.y - 2) {
+              const d = Math.round(ob.min.y - selBox.max.y);
+              if (d > 10 && (!gapAbove || d < gapAbove.d)) {
+                gapAbove = { d, yMid: (selBox.max.y + ob.min.y) * 0.5 };
+              }
+            } else if (ob.max.y <= selBox.min.y + 2) {
+              const d = Math.round(selBox.min.y - ob.max.y);
+              if (d > 10 && (!gapBelow || d < gapBelow.d)) {
+                gapBelow = { d, yMid: (selBox.min.y + ob.max.y) * 0.5 };
+              }
+            }
+          }
+        }
+
+        const addGapPill = (text, pt) => {
+          const el = document.createElement('div');
+          el.className = 'autodims-pill gap';
+          el.textContent = text;
+          layer.append(el);
+          items.push({ worldPos: pt, el });
+        };
+        if (gapAbove) addGapPill(`↕ Проём сверху: ${gapAbove.d} мм`, new THREE.Vector3(selCenter.x, gapAbove.yMid, selBox.max.z));
+        if (gapBelow) addGapPill(`↕ Проём снизу: ${gapBelow.d} мм`, new THREE.Vector3(selCenter.x, gapBelow.yMid, selBox.max.z));
+      }
+    }
+
+    // 2. Синие стикеры Ш × В прямо на видимых фасадах/дверях
+    const facades = allNodeRecords.filter(
+      (r) => isFacadeRecord(r) && r.meshes.some((m) => isObjectVisibleWorld(m))
+    );
+    for (const rec of facades) {
+      const box = computeRecordWorldBox(rec);
+      if (box.isEmpty()) continue;
+      const sz = box.getSize(new THREE.Vector3());
+      const dims = [Math.round(sz.x), Math.round(sz.y), Math.round(sz.z)].sort((a, b) => b - a);
+      if (dims[0] < 80 || dims[1] < 80) continue;
+      const center = box.getCenter(new THREE.Vector3());
+      // Слегка выносим к передней стороне фасада
+      center.z = box.max.z + 4;
+      const el = document.createElement('div');
+      el.className = 'autodims-pill';
+      el.textContent = `${dims[1]} × ${dims[0]}`;
+      layer.append(el);
+      items.push({ worldPos: center, el });
+    }
+  }
+
+  function updatePositions() {
+    if (!active || items.length === 0) return;
+    for (const it of items) {
+      const scr = projectToScreen(it.worldPos);
+      if (!scr || scr.z > 1) {
+        it.el.style.display = 'none';
+      } else {
+        it.el.style.display = 'block';
+        it.el.style.left = `${scr.x}px`;
+        it.el.style.top = `${scr.y}px`;
+      }
+    }
+  }
+
+  function setActive(val) {
+    active = Boolean(val);
+    rebuild();
+    if (active) showBanner('Авторазмеры включены: размеры фасадов и проёмы при клике на полку', 2600);
+  }
+
+  return {
+    isActive: () => active,
+    setActive,
+    toggle: () => setActive(!active),
+    rebuild,
+    updatePositions,
+  };
+}
+
+/**
+ * ===== ПОИСК ДЕТАЛИ ПО QR-КОДУ С БУМАЖНОЙ БИРКИ (TSC TE310 / KUZNECOV_100x50.brx) =====
+ */
+export function createQrScannerController({ allNodeRecords, selectRecord, focusCameraOnRecord, showBanner }) {
+  const modal = document.getElementById('qr-modal');
+  const closeBtn = document.getElementById('qr-close-btn');
+  const video = document.getElementById('qr-video');
+  const statusEl = document.getElementById('qr-cam-status');
+  const manualInput = document.getElementById('qr-manual-input');
+  const manualBtn = document.getElementById('qr-manual-btn');
+
+  let stream = null;
+  let rafId = null;
+  let detector = null;
+
+  function findPartByCode(rawCode) {
+    const clean = String(rawCode || '').trim();
+    if (!clean) return false;
+    // Из кода вида "12_510X380" или "12_510X380_Bok" или "Поз. 106" извлекаем токен позиции
+    const firstToken = clean.replace(/^поз\.?\s*|^#/i, '').split(/[_\s/\\]+/)[0].trim().toLowerCase();
+    const fullLower = clean.toLowerCase();
+
+    const exactPos = allNodeRecords.find(
+      (r) => r.meshes && r.meshes.length > 0 && r.pos && (String(r.pos).toLowerCase() === firstToken || String(r.pos).toLowerCase() === fullLower)
+    );
+    const byName = !exactPos && allNodeRecords.find(
+      (r) => r.meshes && r.meshes.length > 0 && (r.name || '').toLowerCase().includes(fullLower)
+    );
+    const found = exactPos || byName;
+    if (!found) {
+      showBanner(`Деталь с кодом «${clean}» не найдена в этой модели`, 2600);
+      return false;
+    }
+    close();
+    selectRecord(found);
+    focusCameraOnRecord(found);
+    showBanner(`Найдена по QR: ${found.pos ? `[Поз. ${found.pos}] ` : ''}${found.name}`, 3000);
+    return true;
+  }
+
+  function stopCamera() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (stream) {
+      for (const tr of stream.getTracks()) tr.stop();
+      stream = null;
+    }
+    if (video) video.srcObject = null;
+  }
+
+  async function open() {
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    manualInput.value = '';
+    statusEl.textContent = 'Запрос доступа к камере…';
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        statusEl.textContent = 'Камера недоступна — введите номер позиции ниже';
+        return;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+
+      if ('BarcodeDetector' in window) {
+        detector = new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'ean_13'] });
+        statusEl.textContent = 'Наведите камеру на QR-код или штрихкод бирки';
+        const scanLoop = async () => {
+          if (!stream) return;
+          try {
+            const codes = await detector.detect(video);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              if (findPartByCode(codes[0].rawValue)) return;
+            }
+          } catch {}
+          rafId = requestAnimationFrame(scanLoop);
+        };
+        rafId = requestAnimationFrame(scanLoop);
+      } else {
+        statusEl.textContent = 'Автосканер не поддерживается браузером — введите номер позиции ниже';
+      }
+    } catch {
+      statusEl.textContent = 'Нет доступа к камере — введите номер позиции с бирки ниже';
+    }
+  }
+
+  function close() {
+    stopCamera();
+    if (modal) modal.classList.add('hidden');
+  }
+
+  closeBtn?.addEventListener('click', close);
+  modal?.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  manualBtn?.addEventListener('click', () => findPartByCode(manualInput.value));
+  manualInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') findPartByCode(manualInput.value); });
+
+  return { open, close, isOpen: () => modal && !modal.classList.contains('hidden') };
+}
+
+/**
+ * ===== ВИДОИСКАТЕЛЬ ДЛЯ AI-РЕНДЕРА (1:1 / 4:3 / 16:9 / 9:16 + АВТОПРОМПТ) =====
+ */
+export function createAiViewfinderController({ renderer, scene, getCamera, getSceneMeta, getMaterialsList, showBanner }) {
+  const overlay = document.getElementById('ai-frame-overlay');
+  const box = document.getElementById('ai-frame-box');
+  const labelEl = document.getElementById('ai-frame-label');
+  const styleSel = document.getElementById('ai-style-sel');
+  const captureBtn = document.getElementById('btn-ai-capture');
+  const closeBtn = document.getElementById('btn-ai-close');
+  const ratioBtns = Array.from(document.querySelectorAll('[data-ai-ratio]'));
+
+  let curRatio = '4:3';
+
+  const STYLE_PROMPTS = {
+    minimal: 'современный минималистичный интерьер, мягкий дневной свет из окна, спокойные матовые стены, чистая архитектурная визуализация',
+    scandi: 'светлый скандинавский интерьер, тёплый дубовый паркет, белые матовые стены, естественный рассеянный свет, уютный декор',
+    neoclassic: 'тёплая современная неоклассика, молдинги на светлых стенах, мягкое тёплое освещение 3500K, благородные фактуры, журнал AD',
+    loft: 'уютный современный лофт, светлый микроцемент на стенах, тёплая архитектурная подсветка, натуральное дерево',
+    catalog: 'студийная съёмка на чистом нейтрально-белом фоне, мягкие естественные тени на полу, фотореализм для каталога и маркетплейса',
+  };
+
+  function layoutBox() {
+    if (!box) return;
+    const [rw, rh] = curRatio.split(':').map(Number);
+    const maxW = Math.min(window.innerWidth - 48, 860);
+    const maxH = Math.min(window.innerHeight - 230, 560);
+    let w = maxW;
+    let h = (w * rh) / rw;
+    if (h > maxH) {
+      h = maxH;
+      w = (h * rw) / rh;
+    }
+    box.style.width = `${Math.round(w)}px`;
+    box.style.height = `${Math.round(h)}px`;
+    if (labelEl) labelEl.textContent = `Кадр ${curRatio} — покрутите 3D-модель, чтобы красиво вписать её в рамку`;
+  }
+
+  function open() {
+    if (!overlay) return;
+    overlay.classList.remove('hidden');
+    layoutBox();
+  }
+
+  function close() {
+    if (overlay) overlay.classList.add('hidden');
+  }
+
+  ratioBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      curRatio = b.dataset.aiRatio;
+      ratioBtns.forEach((x) => x.classList.toggle('active', x === b));
+      layoutBox();
+    });
+  });
+
+  window.addEventListener('resize', () => {
+    if (overlay && !overlay.classList.contains('hidden')) layoutBox();
+  });
+
+  captureBtn?.addEventListener('click', async () => {
+    const cam = getCamera();
+    renderer.render(scene, cam);
+    const cRect = renderer.domElement.getBoundingClientRect();
+    const bRect = box.getBoundingClientRect();
+    const dpr = renderer.getPixelRatio ? renderer.getPixelRatio() : (window.devicePixelRatio || 1);
+
+    const sx = Math.max(0, (bRect.left - cRect.left) * dpr);
+    const sy = Math.max(0, (bRect.top - cRect.top) * dpr);
+    const sw = Math.min(renderer.domElement.width - sx, bRect.width * dpr);
+    const sh = Math.min(renderer.domElement.height - sy, bRect.height * dpr);
+
+    const out = document.createElement('canvas');
+    out.width = Math.round(sw);
+    out.height = Math.round(sh);
+    out.getContext('2d').drawImage(renderer.domElement, sx, sy, sw, sh, 0, 0, out.width, out.height);
+
+    const meta = getSceneMeta() || {};
+    const mats = (getMaterialsList() || []).filter((n) => n && !/стен|пол$|рассеиват/i.test(n)).slice(0, 8);
+    const styleText = STYLE_PROMPTS[styleSel?.value || 'minimal'] || STYLE_PROMPTS.minimal;
+    const promptText = `Фотореалистичная интерьерная визуализация мебели «${meta.title || 'Проект мебели'}» строго по приложенному 3D-референсу (сохранить 100% геометрию, пропорции, количество фасадов, фрезеровку и ручки без изменений). Материалы: ${mats.join(', ') || 'по референсу'}. Стиль: ${styleText}. Снято на полнокадровую камеру 35 мм, естественные мягкие тени, высокое качество, формат ${curRatio}.`;
+
+    const a = document.createElement('a');
+    a.download = `ai_frame_${(meta.slug || 'model')}_${curRatio.replace(':', 'x')}.png`;
+    a.href = out.toDataURL('image/png');
+    a.click();
+
+    try {
+      await navigator.clipboard.writeText(promptText);
+      showBanner('Кадр PNG скачан + AI-промпт скопирован в буфер! Вставьте в нейросеть ✨', 3800);
+    } catch {
+      showBanner('Кадр PNG сохранён!', 2200);
+    }
+    close();
+  });
+
+  closeBtn?.addEventListener('click', close);
+
+  return { open, close, isOpen: () => overlay && !overlay.classList.contains('hidden') };
+}

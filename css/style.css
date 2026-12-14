@@ -1827,3 +1827,170 @@ html, body {
 .mp-tex-tile:hover { border-color: var(--accent); }
 .mp-tex-tile img { width: 100%; height: 42px; object-fit: cover; border-radius: 4px; }
 .mp-tex-tile span { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; text-align: center; }
+
+
+/* ===== НОВЫЕ КОМПОНЕНТЫ v28: СБОРКА (ВЗРЫВ + БИРКИ + QR), АВТОРАЗМЕРЫ, AI-ВИДОИСКАТЕЛЬ ===== */
+.pop-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.38;
+  margin-top: -4px;
+}
+
+/* Синие бирки позиций на 3D-деталях */
+.pos-badge-3d {
+  position: absolute;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  background: rgba(37, 99, 235, 0.92);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1.5px solid #fff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s, background 0.12s;
+}
+.pos-badge-3d:hover { transform: translate(-50%, -50%) scale(1.15); background: #1d4ed8; z-index: 24; }
+
+/* Стикеры авторазмеров на фасадах и проёмах в свету */
+.autodims-pill {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 99px;
+  border: 1.5px solid rgba(96, 165, 250, 0.9);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.28);
+  white-space: nowrap;
+}
+.autodims-pill.gap {
+  background: rgba(22, 163, 74, 0.92);
+  border-color: #fff;
+}
+
+/* Видоискатель AI-рендера */
+.ai-frame-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.ai-frame-overlay.hidden { display: none; }
+.ai-frame-box {
+  position: relative;
+  border: 2.5px solid #3b82f6;
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.45);
+  pointer-events: none;
+  transition: width 0.18s ease, height 0.18s ease;
+}
+.ai-frame-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(255,255,255,0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255,255,255,0.28) 1px, transparent 1px);
+  background-size: 33.333% 33.333%;
+  background-position: 0 0;
+}
+.ai-frame-label {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 12px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.ai-frame-bar {
+  position: fixed;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  background: var(--surface);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  box-shadow: var(--shadow);
+  padding: 10px 14px;
+  display: grid;
+  gap: 8px;
+  width: min(560px, calc(100vw - 24px));
+}
+.ai-bar-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.ai-bar-cap { font-size: 12px; font-weight: 700; color: var(--muted); }
+.ai-select {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.85);
+  color: #111827;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Модалка сканера QR-кода бирки */
+.qr-dialog {
+  width: min(460px, 100%);
+  background: #fff;
+  color: #111827;
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.35);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.qr-body { padding: 14px; display: grid; gap: 12px; }
+.qr-video-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #0f172a;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qr-video-wrap video { width: 100%; height: 100%; object-fit: cover; }
+.qr-scan-box {
+  position: absolute;
+  width: 58%;
+  height: 58%;
+  border: 2.5px solid #38bdf8;
+  border-radius: 14px;
+  box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.38);
+  pointer-events: none;
+}
+.qr-cam-status {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.qr-manual-row { display: flex; gap: 7px; }
+.qr-manual-row .panel-search { background: #f8fafc; color: #111827; }

@@ -528,6 +528,56 @@ function buildCutsMesh(cuts, thickness) {
   return new THREE.Mesh(geo, cutGrooveMaterial);
 }
 
+function buildLatheGeometry(loops) {
+  if (!Array.isArray(loops) || loops.length === 0) return null;
+  const parts = [];
+
+  for (const item of loops) {
+    const rawPts = Array.isArray(item) ? item : item && item.pts;
+    const isClosed = Array.isArray(item) ? true : item && item.closed !== false;
+    if (!rawPts || rawPts.length < 2) continue;
+
+    const pts = rawPts.map(([r, z]) => [Math.max(0, Math.abs(Number(r) || 0)), Number(z) || 0]);
+    if (isClosed && pts.length >= 3) {
+      if (polygonSignedArea(pts) < 0) pts.reverse();
+      pts.push(pts[0]);
+    }
+
+    const vecs = pts.map(([r, z]) => new THREE.Vector2(r, z));
+    const g = new THREE.LatheGeometry(vecs, 28);
+    // В БАЗИС Type=2002 ось вращения — локальная ось Z, а у Three.js LatheGeometry — ось Y
+    g.rotateX(Math.PI / 2);
+    g.computeVertexNormals();
+    parts.push(g);
+  }
+
+  if (parts.length === 0) return null;
+  if (parts.length === 1) return parts[0];
+
+  // Сливаем несколько профилей вращения в один BufferGeometry
+  const nonIndexed = parts.map((p) => (p.index ? p.toNonIndexed() : p));
+  let totalVerts = 0;
+  for (const g of nonIndexed) totalVerts += g.attributes.position.count;
+  const posArr = new Float32Array(totalVerts * 3);
+  const normArr = new Float32Array(totalVerts * 3);
+  const uvArr = new Float32Array(totalVerts * 2);
+  let off = 0;
+  for (const g of nonIndexed) {
+    const cnt = g.attributes.position.count;
+    posArr.set(g.attributes.position.array, off * 3);
+    if (g.attributes.normal) normArr.set(g.attributes.normal.array, off * 3);
+    if (g.attributes.uv) uvArr.set(g.attributes.uv.array, off * 2);
+    off += cnt;
+    g.dispose();
+  }
+  for (const p of parts) p.dispose();
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  return merged;
+}
+
 function buildTriMeshGeometry(group) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(group.positions, 3));
@@ -558,10 +608,23 @@ function hashColor(str) {
   return new THREE.Color().setHSL((Math.abs(h) % 360) / 360, 0.22, 0.72);
 }
 
-function createMaterialLibrary(sceneMaterials, config) {
+function extractDecorCode(name, article) {
+  const combined = `${name || ''} ${article || ''}`;
+  // Коды Egger: U963, W980, H1714, F186, S063 и т.п.
+  const eggerM = combined.match(/\b([UWHSF]\d{3,4})\b/i);
+  if (eggerM) return { kind: 'egger', code: eggerM[1].toUpperCase() };
+  // Коды RAL Classic: RAL 7016 / RAL7016
+  const ralM = combined.match(/\bRAL\s*[-]?\s*(\d{4})\b/i);
+  if (ralM) return { kind: 'ral', code: `RAL ${ralM[1]}` };
+  return null;
+}
+
+function createMaterialLibrary(sceneMaterials, config, decorCatalog = null) {
   const matMap = new Map();
   const presets = config.materialColors || {};
   const textures = config.textures || [];
+  const catalogColors = (decorCatalog && decorCatalog.colors) || {};
+  const catalogEggerTex = (decorCatalog && decorCatalog.eggerTextures) || {};
 
   const sortedPresets = Object.entries(presets)
     .filter(([k]) => k !== 'DEFAULT')
@@ -601,6 +664,11 @@ function createMaterialLibrary(sceneMaterials, config) {
     const nameLower = (m.name || '').toLowerCase();
     const artLower = (m.article || '').toLowerCase();
 
+    // Сначала проверяем точный код декора Egger / RAL (чтобы U963 не перебивался словом «Серый»)
+    const decorInfo = extractDecorCode(m.name, m.article);
+    const decorHex = decorInfo ? catalogColors[decorInfo.code] || null : null;
+    const decorTexRel = decorInfo && decorInfo.kind === 'egger' ? catalogEggerTex[decorInfo.code] || null : null;
+
     let preset = null;
     for (const [key, val] of sortedPresets) {
       if (nameLower.includes(key.toLowerCase()) || artLower.includes(key.toLowerCase())) {
@@ -611,15 +679,16 @@ function createMaterialLibrary(sceneMaterials, config) {
 
     let baseColor;
     if (m.customColor) baseColor = new THREE.Color(m.customColor);
+    else if (decorHex) baseColor = new THREE.Color(decorHex);
     else if (preset && preset.color) baseColor = new THREE.Color(preset.color);
-    else if (m.colorInt != null && m.colorInt > 0) baseColor = new THREE.Color(intColorToHex(m.colorInt));
+    else if (m.colorInt != null && m.colorInt > 0 && Number(m.colorInt) !== 65280) baseColor = new THREE.Color(intColorToHex(m.colorInt));
     else if (presets.DEFAULT && presets.DEFAULT.color) baseColor = new THREE.Color(presets.DEFAULT.color);
     else baseColor = hashColor(m.name || m.id);
 
     const matOpts = {
       color: baseColor.clone(),
-      roughness: preset?.roughness ?? 0.58,
-      metalness: preset?.metalness ?? 0.05,
+      roughness: preset?.roughness ?? (decorInfo?.kind === 'egger' ? 0.62 : 0.58),
+      metalness: preset?.metalness ?? (decorInfo ? 0.02 : 0.05),
       side: THREE.DoubleSide,
       clipShadows: true,
     };
@@ -650,9 +719,16 @@ function createMaterialLibrary(sceneMaterials, config) {
           url: viewerMode === 'static' ? `textures/${encodeURIComponent(m.texFile)}` : `/textures/${encodeURIComponent(m.texFile)}`,
         };
       }
-      // 2. Если нет точной — ищем по имени/артикулу/тегам
+      // 2. Если нет точной — ищем по пользовательским текстурам
       if (!texMatch) {
         texMatch = findBestTexture(nameLower, artLower);
+      }
+      // 3. Если нет пользовательской — берём текстуру из общего каталога Egger (H/F/S декоры)
+      if (!texMatch && decorTexRel) {
+        texMatch = {
+          file: decorTexRel.split('/').pop(),
+          url: viewerMode === 'static' ? decorTexRel : `/${decorTexRel}`,
+        };
       }
     }
 
@@ -868,6 +944,18 @@ function buildSceneTree(nodes, matMap, furnMeshes, furnHoles) {
           const mesh = new THREE.Mesh(geo, mat);
           registerMesh(mesh, mat);
           const edgesGeo = new THREE.EdgesGeometry(geo, 28);
+          const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
+          mesh.add(line);
+          mesh.userData.edgesGeo = edgesGeo;
+          edgeLines.push(line);
+        }
+      } else if (node.geom.kind === 'lathe') {
+        const geo = buildLatheGeometry(node.geom.loops);
+        if (geo) {
+          const mat = matMap.get(node.geom.material) || matMap.values().next().value;
+          const mesh = new THREE.Mesh(geo, mat);
+          registerMesh(mesh, mat);
+          const edgesGeo = new THREE.EdgesGeometry(geo, 30);
           const line = new THREE.LineSegments(edgesGeo, edgeMaterial);
           mesh.add(line);
           mesh.userData.edgesGeo = edgesGeo;
@@ -3460,11 +3548,18 @@ async function init() {
   try {
     const cfgUrl = viewerMode === 'static' ? `${basePath}public-config.json?v=${Date.now()}` : '/api/public-config';
     const sceneUrl = viewerMode === 'static' ? `${basePath}models/${encodeURIComponent(slug)}/scene.json?v=${Date.now()}` : `/api/models/${encodeURIComponent(slug)}/scene`;
-    const [cfgRes, sceneRes] = await Promise.all([fetch(cfgUrl), fetch(sceneUrl)]);
+    const catalogUrl = viewerMode === 'static' ? `${basePath}js/decor-catalog.json?v=1` : '/js/decor-catalog.json';
+    const [cfgRes, sceneRes, catRes] = await Promise.all([
+      fetch(cfgUrl),
+      fetch(sceneUrl),
+      fetch(catalogUrl).catch(() => null),
+    ]);
     if (!sceneRes.ok) throw new Error('Не удалось загрузить 3D-модель');
 
     const config = await cfgRes.json();
     window.__viewerConfig = config;
+    const decorCatalog = catRes && catRes.ok ? await catRes.json().catch(() => null) : null;
+    window.__decorCatalog = decorCatalog;
     const sceneData = await sceneRes.json();
     currentSceneMeta = sceneData.meta;
 
@@ -3497,7 +3592,7 @@ async function init() {
     }
 
     loaderText.textContent = 'Построение 3D-геометрии…';
-    currentMatMap = createMaterialLibrary(sceneData.materials || [], config);
+    currentMatMap = createMaterialLibrary(sceneData.materials || [], config, decorCatalog);
     const rootRecs = buildSceneTree(
       sceneData.nodes || [],
       currentMatMap,

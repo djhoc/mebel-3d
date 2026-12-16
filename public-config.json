@@ -9,10 +9,155 @@
     "website": ""
   },
   "materialColors": {
+    "Пластик темно-серый": {
+      "color": "#4a4e57",
+      "roughness": 0.52,
+      "metalness": 0.05
+    },
+    "Темно-серый": {
+      "color": "#4d5159",
+      "roughness": 0.56,
+      "metalness": 0.05
+    },
+    "Тёмно-серый": {
+      "color": "#4d5159",
+      "roughness": 0.56,
+      "metalness": 0.05
+    },
+    "Светло-серый": {
+      "color": "#c8ccd2",
+      "roughness": 0.62,
+      "metalness": 0.03
+    },
     "Серый": {
-      "color": "#d4d7dc",
-      "roughness": 0.78,
+      "color": "#9ca2ab",
+      "roughness": 0.68,
+      "metalness": 0.03
+    },
+    "Графит": {
+      "color": "#3d4148",
+      "roughness": 0.52,
+      "metalness": 0.08
+    },
+    "Антрацит": {
+      "color": "#353940",
+      "roughness": 0.5,
+      "metalness": 0.08
+    },
+    "Белый": {
+      "color": "#f3f2ee",
+      "roughness": 0.52,
       "metalness": 0.02
+    },
+    "Черный матовый": {
+      "color": "#26282c",
+      "roughness": 0.42,
+      "metalness": 0.45
+    },
+    "Пластик черный": {
+      "color": "#24262a",
+      "roughness": 0.52,
+      "metalness": 0.05
+    },
+    "Черный": {
+      "color": "#24262a",
+      "roughness": 0.48,
+      "metalness": 0.12
+    },
+    "Чёрный": {
+      "color": "#24262a",
+      "roughness": 0.48,
+      "metalness": 0.12
+    },
+    "Хром": {
+      "color": "#d8dde4",
+      "roughness": 0.15,
+      "metalness": 0.92
+    },
+    "Алюминий": {
+      "color": "#cfd4dc",
+      "roughness": 0.28,
+      "metalness": 0.82
+    },
+    "Латунь": {
+      "color": "#c9a962",
+      "roughness": 0.26,
+      "metalness": 0.85
+    },
+    "Золото": {
+      "color": "#d4af5a",
+      "roughness": 0.24,
+      "metalness": 0.88
+    },
+    "Бронза": {
+      "color": "#8c6b48",
+      "roughness": 0.32,
+      "metalness": 0.78
+    },
+    "Металл": {
+      "color": "#8d95a0",
+      "roughness": 0.32,
+      "metalness": 0.78
+    },
+    "Пластмасса": {
+      "color": "#363a42",
+      "roughness": 0.52,
+      "metalness": 0.05
+    },
+    "Пластик": {
+      "color": "#52565e",
+      "roughness": 0.5,
+      "metalness": 0.05
+    },
+    "Дерево": {
+      "color": "#b88c5a",
+      "roughness": 0.68,
+      "metalness": 0.02
+    },
+    "Шпон": {
+      "color": "#a97c50",
+      "roughness": 0.62,
+      "metalness": 0.02
+    },
+    "Дуб": {
+      "color": "#b99060",
+      "roughness": 0.66,
+      "metalness": 0.02
+    },
+    "Орех": {
+      "color": "#755238",
+      "roughness": 0.64,
+      "metalness": 0.02
+    },
+    "ЛДСП": {
+      "color": "#d8c8b4",
+      "roughness": 0.62,
+      "metalness": 0.02
+    },
+    "ХДФ": {
+      "color": "#e6dfd5",
+      "roughness": 0.72,
+      "metalness": 0
+    },
+    "ДВП": {
+      "color": "#d5c5ad",
+      "roughness": 0.74,
+      "metalness": 0
+    },
+    "Бетон": {
+      "color": "#9a9c9e",
+      "roughness": 0.76,
+      "metalness": 0.02
+    },
+    "Мрамор": {
+      "color": "#e8e6e1",
+      "roughness": 0.3,
+      "metalness": 0.04
+    },
+    "Камень": {
+      "color": "#8c8984",
+      "roughness": 0.68,
+      "metalness": 0.04
     },
     "МДФ": {
       "color": "#f1ece4",
@@ -23,11 +168,6 @@
       "color": "#d9b98c",
       "roughness": 0.75,
       "metalness": 0
-    },
-    "Черный матовый": {
-      "color": "#26282c",
-      "roughness": 0.42,
-      "metalness": 0.45
     },
     "Штанга": {
       "color": "#2b2d31",
@@ -65,11 +205,6 @@
       "color": "#aeb4bd",
       "roughness": 0.32,
       "metalness": 0.8
-    },
-    "Пластик черный": {
-      "color": "#24262a",
-      "roughness": 0.52,
-      "metalness": 0.05
     },
     "DEFAULT": {
       "color": "#c5c9d1",

@@ -254,6 +254,108 @@ function contourToLoops(elems) {
   return loops.map((loop) => loop.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]));
 }
 
+function contourToLatheProfiles(elems) {
+  const segments = [];
+  const profiles = [];
+
+  for (const el of elems) {
+    if (el.type === 'line') {
+      const dx = el.x2 - el.x1;
+      const dy = el.y2 - el.y1;
+      if (dx * dx + dy * dy < 1e-6) continue;
+      segments.push({ pts: [[el.x1, el.y1], [el.x2, el.y2]] });
+    } else if (el.type === 'arc') {
+      const r = Math.hypot(el.x1 - el.cx, el.y1 - el.cy);
+      if (r < 1e-4) continue;
+      const a1 = Math.atan2(el.y1 - el.cy, el.x1 - el.cx);
+      const a2 = Math.atan2(el.y2 - el.cy, el.x2 - el.cx);
+      let sweep = a2 - a1;
+      if (el.dir === 1) {
+        while (sweep <= 1e-6) sweep += Math.PI * 2;
+      } else {
+        while (sweep >= -1e-6) sweep -= Math.PI * 2;
+      }
+      const steps = Math.max(4, Math.min(28, Math.ceil((Math.abs(sweep) * Math.max(r, 8)) / 3)));
+      const pts = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = a1 + (sweep * i) / steps;
+        pts.push([el.cx + Math.cos(a) * r, el.cy + Math.sin(a) * r]);
+      }
+      pts[0] = [el.x1, el.y1];
+      pts[pts.length - 1] = [el.x2, el.y2];
+      segments.push({ pts });
+    } else if (el.type === 'circle' && el.r >= 0.05) {
+      const steps = 20;
+      const pts = [];
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        pts.push([Math.abs(el.cx + Math.cos(a) * el.r), el.cy + Math.sin(a) * el.r]);
+      }
+      profiles.push({
+        closed: true,
+        pts: pts.map(([r, z]) => [Math.round(r * 100) / 100, Math.round(z * 100) / 100]),
+      });
+    }
+  }
+
+  const used = new Array(segments.length).fill(false);
+  const eps2 = 0.25 * 0.25;
+  const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+
+  for (let i = 0; i < segments.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    const chain = segments[i].pts.slice();
+
+    let extended = true;
+    while (extended) {
+      extended = false;
+      const tail = chain[chain.length - 1];
+      const head = chain[0];
+      if (chain.length > 2 && dist2(tail, head) <= eps2) break;
+
+      let bestIdx = -1;
+      let bestDist = eps2;
+      let attachHead = false;
+      let reverse = false;
+
+      for (let j = 0; j < segments.length; j++) {
+        if (used[j]) continue;
+        const sPts = segments[j].pts;
+        const dTS = dist2(tail, sPts[0]);
+        if (dTS <= bestDist) { bestDist = dTS; bestIdx = j; attachHead = false; reverse = false; }
+        const dTE = dist2(tail, sPts[sPts.length - 1]);
+        if (dTE <= bestDist) { bestDist = dTE; bestIdx = j; attachHead = false; reverse = true; }
+        const dHS = dist2(head, sPts[0]);
+        if (dHS <= bestDist) { bestDist = dHS; bestIdx = j; attachHead = true; reverse = true; }
+        const dHE = dist2(head, sPts[sPts.length - 1]);
+        if (dHE <= bestDist) { bestDist = dHE; bestIdx = j; attachHead = true; reverse = false; }
+      }
+
+      if (bestIdx !== -1) {
+        used[bestIdx] = true;
+        const add = reverse ? segments[bestIdx].pts.slice().reverse() : segments[bestIdx].pts;
+        if (attachHead) {
+          for (let k = add.length - 2; k >= 0; k--) chain.unshift(add[k]);
+        } else {
+          for (let k = 1; k < add.length; k++) chain.push(add[k]);
+        }
+        extended = true;
+      }
+    }
+
+    const closed = chain.length > 2 && dist2(chain[0], chain[chain.length - 1]) <= eps2;
+    if (closed) chain.pop();
+    if (chain.length >= 2) {
+      profiles.push({
+        closed,
+        pts: chain.map(([x, y]) => [Math.round(Math.abs(x) * 100) / 100, Math.round(y * 100) / 100]),
+      });
+    }
+  }
+  return profiles;
+}
+
 function trajectoryToPolyline(elems) {
   const segs = [];
   for (const el of elems) {
@@ -412,13 +514,16 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
 
   function registerMaterial(rawMat, fallbackColorInt) {
     const key = rawMat || '%%%DEFAULT';
+    const cleanColorInt = fallbackColorInt != null && Number(fallbackColorInt) !== 65280 ? fallbackColorInt : null;
     if (!materialsMap.has(key)) {
       materialsMap.set(key, {
         id: key,
         name: cleanName(key) || 'По умолчанию',
         article: extractArticle(key),
-        colorInt: fallbackColorInt ?? null,
+        colorInt: cleanColorInt,
       });
+    } else if (cleanColorInt != null && materialsMap.get(key).colorInt == null) {
+      materialsMap.get(key).colorInt = cleanColorInt;
     }
     return key;
   }
@@ -691,6 +796,16 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
         if (!out.pos) out.pos = String(autoPosSeq++);
         meshCount++;
       }
+    } else if (type === 2002) {
+      const loops = contourToLatheProfiles(parseContourBytes(getVal(objNode, 'Contour', null)));
+      if (loops.length > 0) {
+        out.geom = {
+          kind: 'lathe',
+          material: registerMaterial(rawMat, colorInt),
+          loops,
+        };
+        meshCount++;
+      }
     } else if (type === 10000) {
       const groups = parseTriData(getVal(objNode, 'TriData', null));
       if (groups.length > 0) {
@@ -706,11 +821,12 @@ export async function parseB3DArrayBuffer(arrayBuffer) {
         name && !['Анимация', 'Присадка', 'Присадки'].includes(name)
           ? { name, pos: out.pos || null }
           : parentBlock;
-      for (const ch of objsContainer.children) {
-        if (ch.key === 'Obj') {
-          const converted = convertObj(ch, nextBlock);
-          if (converted) out.children.push(converted);
-        }
+      const isBooleanSubtract = type === 1004 && /^вычитан/i.test(name);
+      const objChildren = objsContainer.children.filter((ch) => ch.key === 'Obj');
+      const iterate = isBooleanSubtract && objChildren.length >= 2 ? [objChildren[0]] : objChildren;
+      for (const ch of iterate) {
+        const converted = convertObj(ch, nextBlock);
+        if (converted) out.children.push(converted);
       }
     }
 

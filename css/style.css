@@ -2274,6 +2274,17 @@ body.client-mode .ctx-menu {
   white-space: nowrap;
 }
 .docs-item-sub { font-size: 11px; color: #64748b; }
+.docs-item-del {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #dc2626;
+  border-radius: 7px;
+  padding: 4px 7px;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.docs-item-del:hover { background: #fee2e2; }
 .docs-preview {
   flex: 1;
   min-width: 0;

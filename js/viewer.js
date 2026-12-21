@@ -12,7 +12,7 @@ import {
 import {
   renderEstimatePanel,
   createClientShowroomController,
-} from './viewer-estimate-client.js?v=30';
+} from './viewer-estimate-client.js?v=32';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -3259,7 +3259,14 @@ function isFacadeNode(rec) {
 }
 function isWallNode(rec) {
   if (!rec.meshes || !rec.meshes.length) return false;
-  return /стен|перегород|^пол$|пол\s|потолок|колонн/i.test(rec.name || '');
+  const nm = rec.name || '';
+  if (/задн.*стен|стенк|столешн|бортик|фасад|полк|царг|боковин|дно|крыш|цокол/i.test(nm)) return false;
+  if (/(?:^|[^а-яё])стен[аыуе](?![а-яё]*к)|сена|перегород|^пол$|пол\s|потолок|колонн/i.test(nm)) return true;
+  if (Array.isArray(rec.dims) && rec.dims.length === 3) {
+    const t = Math.min(...rec.dims.map(Number));
+    if (t >= 60 && /^(фронтальн|вертикальн|горизонтальн|панель|стена|пол)/i.test(nm)) return true;
+  }
+  return false;
 }
 function applyQuickFilters() {
   for (const rec of allNodeRecords) {

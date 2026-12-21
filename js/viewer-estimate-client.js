@@ -893,3 +893,115 @@ export function createClientShowroomController({
     resetAllZones,
   };
 }
+
+// =========================================================================
+// 3. ЧЕРТЕЖИ ПРОЕКТА (PDF / ФОТО / DXF) И КНОПКА «🏭 ЦЕХ» В 3D-ПРОСМОТРЩИКЕ
+// =========================================================================
+
+export async function initWorkshopExtrasController({ slug, viewerMode, basePath, isClientMode }) {
+  if (isClientMode) return;
+  const btnDocs = document.getElementById('btn-docs');
+  const docsBadge = document.getElementById('docs-badge');
+  const btnCeh = document.getElementById('btn-open-ceh');
+  const modal = document.getElementById('docs-modal');
+  const listEl = document.getElementById('docs-list');
+  const previewEl = document.getElementById('docs-preview');
+  const openTabEl = document.getElementById('docs-open-tab');
+  const dlLinkEl = document.getElementById('docs-download-link');
+  const subEl = document.getElementById('docs-modal-sub');
+
+  const extrasUrl = viewerMode === 'static'
+    ? `${basePath}models/${encodeURIComponent(slug)}/extras.json?v=${Date.now()}`
+    : `/api/models/${encodeURIComponent(slug)}/extras`;
+
+  let data = null;
+  try {
+    const r = await fetch(extrasUrl);
+    if (!r.ok) return;
+    data = await r.json();
+  } catch {
+    return;
+  }
+  if (!data) return;
+
+  const resolveUrl = (u) => {
+    if (!u) return '';
+    if (/^https?:\/\//i.test(u) || u.startsWith('/')) return u;
+    return `${basePath}${u}`;
+  };
+
+  if (data.hasCeh && data.cehUrl && btnCeh) {
+    btnCeh.href = resolveUrl(data.cehUrl);
+    btnCeh.style.display = 'inline-flex';
+  }
+
+  const docs = Array.isArray(data.docs) ? data.docs : [];
+  if (!docs.length || !btnDocs || !modal) return;
+
+  if (docsBadge) docsBadge.textContent = String(docs.length);
+  btnDocs.style.display = 'inline-flex';
+
+  const fmtSize = (b) => b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`;
+  const kindIcon = (k) => k === 'pdf' ? '📕' : (k === 'dxf' ? '📐' : '🖼');
+
+  let activeIdx = 0;
+
+  function showDoc(idx) {
+    activeIdx = idx;
+    const d = docs[idx];
+    if (!d) return;
+    const url = resolveUrl(d.url);
+    if (openTabEl) openTabEl.href = url;
+    if (dlLinkEl) {
+      dlLinkEl.href = url;
+      dlLinkEl.download = d.file || 'drawing';
+    }
+    if (subEl) subEl.textContent = `${d.file} • ${fmtSize(d.size || 0)}`;
+
+    listEl.querySelectorAll('.docs-item').forEach((el, i) => {
+      el.classList.toggle('active', i === idx);
+    });
+
+    if (d.kind === 'pdf') {
+      previewEl.innerHTML = `<iframe src="${url}#view=FitH" title="${d.file.replace(/"/g, '&quot;')}"></iframe>`;
+    } else if (d.kind === 'image') {
+      previewEl.innerHTML = `<div class="docs-img-wrap"><img src="${url}" alt=""></div>`;
+    } else {
+      previewEl.innerHTML = `
+        <div class="docs-dxf-box">
+          <div style="font-size:44px">📐</div>
+          <div style="font-size:16px;font-weight:700">${d.file.replace(/</g, '&lt;')}</div>
+          <div style="font-size:13px;color:#64748b">Редактируемый векторный чертёж DXF для БАЗИС-Мебельщика / AutoCAD (${fmtSize(d.size || 0)})</div>
+          <a class="pill-btn primary" href="${url}" download style="text-decoration:none;margin-top:8px">⬇ Скачать DXF</a>
+        </div>`;
+    }
+  }
+
+  listEl.innerHTML = '';
+  docs.forEach((d, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'docs-item';
+    b.innerHTML = `
+      <span class="docs-item-ico">${kindIcon(d.kind)}</span>
+      <span class="docs-item-meta">
+        <span class="docs-item-name"></span>
+        <span class="docs-item-sub">${(d.ext || '').replace('.', '').toUpperCase()} • ${fmtSize(d.size || 0)}</span>
+      </span>`;
+    b.querySelector('.docs-item-name').textContent = d.name || d.file;
+    b.addEventListener('click', () => showDoc(idx));
+    listEl.append(b);
+  });
+
+  btnDocs.addEventListener('click', () => {
+    modal.classList.remove('hidden');
+    showDoc(activeIdx);
+  });
+  document.getElementById('docs-close-btn')?.addEventListener('click', () => modal.classList.add('hidden'));
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) modal.classList.add('hidden');
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.classList.contains('hidden')) modal.classList.add('hidden');
+  });
+}

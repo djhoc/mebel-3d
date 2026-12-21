@@ -8,7 +8,7 @@
   <meta property="og:description" content="Интерактивный 3D-просмотр проекта «МФК 55»" />
   <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/mfk-55-397fe7/thumb.png" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css?v=1797880368971" />
+  <link rel="stylesheet" href="../../css/style.css?v=1797884945526" />
   <script type="importmap">
     {
       "imports": {
@@ -111,6 +111,13 @@
       <button id="btn-client-colors" class="pill-btn primary" type="button" style="display:none" title="Примерить другие цвета корпуса, фасадов и столешницы">
         <span>🎨 Цвета</span>
       </button>
+      <button id="btn-docs" class="pill-btn workshop-only" type="button" style="display:none" title="Загруженные чертежи (PDF, схемы, DXF)">
+        <span>📄 Чертежи</span>
+        <span id="docs-badge" class="pill-badge">0</span>
+      </button>
+      <a id="btn-open-ceh" class="pill-btn workshop-only" href="#" target="_blank" rel="noopener" style="display:none" title="Открыть KUZNECOV Цех: раскрой, ЧПУ и бирки 100×50">
+        <span>🏭 Цех</span>
+      </a>
       <button id="btn-comments" class="pill-btn" type="button" title="Комментарии и пометки на 3D-модели">
         <span>💬</span>
         <span id="comments-badge" class="pill-badge hidden">0</span>
@@ -424,6 +431,27 @@
     </div>
   </div>
 
+  <!-- Модалка просмотра чертежей проекта (PDF / PNG / JPG / DXF) -->
+  <div id="docs-modal" class="detail-r-modal hidden">
+    <div class="detail-r-dialog docs-dialog">
+      <div class="detail-r-head">
+        <div>
+          <div class="detail-r-title">📄 Чертежи проекта</div>
+          <div class="detail-r-sub" id="docs-modal-sub">Рабочие листы для цеха и монтажа</div>
+        </div>
+        <div class="detail-r-controls">
+          <a id="docs-open-tab" class="chip-btn active" href="#" target="_blank" rel="noopener" style="text-decoration:none">↗ На весь экран</a>
+          <a id="docs-download-link" class="chip-btn" href="#" download style="text-decoration:none">⬇ Скачать</a>
+          <button id="docs-close-btn" class="panel-close" type="button" title="Закрыть (Esc)">×</button>
+        </div>
+      </div>
+      <div class="docs-body">
+        <div class="docs-sidebar" id="docs-list"></div>
+        <div class="docs-preview" id="docs-preview"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Модалка справки ? -->
   <div id="help-modal-bg" class="help-modal-bg hidden">
     <div class="help-modal">
@@ -459,6 +487,6 @@
     <button class="dock-btn" id="btn-shot" title="Сохранить чистый PNG-скриншот">Фото</button>
   </nav>
 
-  <script type="module" src="../../js/viewer.js?v=1797880368971"></script>
+  <script type="module" src="../../js/viewer.js?v=1797884945526"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ import {
 import {
   renderEstimatePanel,
   createClientShowroomController,
-} from './viewer-estimate-client.js?v=32';
+} from './viewer-estimate-client.js?v=33';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';

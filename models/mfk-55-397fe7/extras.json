@@ -1,15 +1,6 @@
 {
   "hasCeh": true,
   "cehUrl": "models/mfk-55-397fe7/ceh.html",
-  "docs": [
-    {
-      "file": "МФК_55_Чертеж_А3.pdf",
-      "name": "МФК_55_Чертеж_А3",
-      "ext": ".pdf",
-      "kind": "pdf",
-      "size": 261510,
-      "url": "models/mfk-55-397fe7/docs/%D0%9C%D0%A4%D0%9A_55_%D0%A7%D0%B5%D1%80%D1%82%D0%B5%D0%B6_%D0%903.pdf"
-    }
-  ],
-  "updatedAt": "2026-12-21T20:28:37.255Z"
+  "docs": [],
+  "updatedAt": "2026-12-21T20:45:51.167Z"
 }

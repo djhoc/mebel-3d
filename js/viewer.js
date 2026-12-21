@@ -12,7 +12,8 @@ import {
 import {
   renderEstimatePanel,
   createClientShowroomController,
-} from './viewer-estimate-client.js?v=33';
+  initWorkshopExtrasController,
+} from './viewer-estimate-client.js?v=34';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -3717,13 +3718,34 @@ async function init() {
     });
     await commentsCtrl.load();
 
-    // Прямая ссылка на конкретную деталь (?part=<id>)
-    const urlPartId = new URLSearchParams(location.search).get('part');
+    // Подключаем кнопки «📄 Чертежи» и «🏭 Цех» (только в цеховом режиме, скрыто у клиента)
+    initWorkshopExtrasController({
+      slug,
+      viewerMode,
+      basePath,
+      isClientMode: Boolean(clientShowroomCtrl && clientShowroomCtrl.isClientMode),
+    });
+
+    // Прямая ссылка на конкретную деталь (?part=<id> или ?pos=00.01 с QR-кода бирки!)
+    const qsParams = new URLSearchParams(location.search);
+    const urlPartId = qsParams.get('part');
+    const urlPos = qsParams.get('pos');
     if (urlPartId) {
       const foundRec = allNodeRecords.find((r) => String(r.id) === urlPartId);
       if (foundRec) {
         selectRecord(foundRec);
         focusCameraOnRecord(foundRec);
+      }
+    } else if (urlPos) {
+      const normPos = (v) => String(v || '').trim().replace(/^0+(\d)/, '$1').toLowerCase();
+      const targetNorm = normPos(urlPos);
+      const foundRec =
+        allNodeRecords.find((r) => r.pos && String(r.pos).trim().toLowerCase() === urlPos.trim().toLowerCase()) ||
+        allNodeRecords.find((r) => r.pos && normPos(r.pos) === targetNorm);
+      if (foundRec) {
+        selectRecord(foundRec);
+        focusCameraOnRecord(foundRec);
+        showBanner(`Деталь по QR-бирке: #${foundRec.pos} — ${foundRec.name}`, 3500);
       }
     }
 

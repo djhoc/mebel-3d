@@ -13,7 +13,7 @@ import {
   renderEstimatePanel,
   createClientShowroomController,
   initWorkshopExtrasController,
-} from './viewer-estimate-client.js?v=34';
+} from './viewer-estimate-client.js?v=35';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -3718,11 +3718,14 @@ async function init() {
     });
     await commentsCtrl.load();
 
-    // Подключаем кнопки «📄 Чертежи» и «🏭 Цех» (только в цеховом режиме, скрыто у клиента)
+    // Подключаем кнопки «📄 Чертежи» (с загрузкой и удалением файлов для админа и автора проекта!) и «🏭 Цех»
     initWorkshopExtrasController({
       slug,
       viewerMode,
       basePath,
+      config,
+      sceneMeta: sceneData.meta || {},
+      showBanner,
       isClientMode: Boolean(clientShowroomCtrl && clientShowroomCtrl.isClientMode),
     });
 

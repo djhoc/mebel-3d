@@ -12,9 +12,129 @@ const TRANSLIT = {
 let publicConfig = null;
 let gh = null; // { owner, repo, branch, baseUrl, token }
 let staffName = '';
+let staffLogin = '';
+let onlyMineFilter = false;
 let allModels = [];
 let pendingFile = null;
 let replaceSlug = null;
+let cehUploadSlug = null;
+
+function isOwnModel(m) {
+  if (!m) return false;
+  if (m.authorLogin && staffLogin && String(m.authorLogin).toLowerCase() === staffLogin.toLowerCase()) return true;
+  if (m.author && staffName && String(m.author).trim().toLowerCase() === staffName.trim().toLowerCase()) return true;
+  return false;
+}
+
+function sanitizeDocName(filename) {
+  const m = String(filename || '').match(/(\.[^.]+)$/);
+  const ext = m ? m[1].toLowerCase() : '';
+  const allowed = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.dxf']);
+  if (!allowed.has(ext)) throw new Error('Поддерживаются чертежи: .pdf, .png, .jpg, .webp, .dxf');
+  const rawBase = String(filename).slice(0, -ext.length);
+  const cleanBase = rawBase.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
+  if (!cleanBase) throw new Error('Некорректное имя файла');
+  return { file: `${cleanBase}${ext}`, name: cleanBase, ext, kind: ext === '.pdf' ? 'pdf' : (ext === '.dxf' ? 'dxf' : 'image') };
+}
+
+async function fetchModelExtras(slug) {
+  const f = await getRepoFile(`models/${slug}/extras.json`);
+  if (!f || !f.content) return { data: { hasCeh: false, cehUrl: '', docs: [] }, sha: null };
+  try {
+    const parsed = JSON.parse(base64ToStr(f.content));
+    return {
+      data: {
+        hasCeh: Boolean(parsed.hasCeh),
+        cehUrl: parsed.cehUrl || (parsed.hasCeh ? `models/${encodeURIComponent(slug)}/ceh.html` : ''),
+        docs: Array.isArray(parsed.docs) ? parsed.docs : [],
+      },
+      sha: f.sha,
+    };
+  } catch {
+    return { data: { hasCeh: false, cehUrl: '', docs: [] }, sha: f.sha };
+  }
+}
+
+async function saveModelExtras(slug, nextData, knownSha) {
+  const payload = {
+    hasCeh: Boolean(nextData.hasCeh),
+    cehUrl: nextData.hasCeh ? `models/${encodeURIComponent(slug)}/ceh.html` : '',
+    docs: Array.isArray(nextData.docs) ? nextData.docs : [],
+    updatedAt: new Date().toISOString(),
+  };
+  await putRepoFile(
+    `models/${slug}/extras.json`,
+    strToBase64(JSON.stringify(payload, null, 2)),
+    `${staffName}: update extras.json (${slug})`,
+    knownSha || undefined
+  );
+  await saveModelsIndex(
+    (list) => list.map((x) => (x.slug === slug ? { ...x, hasCeh: payload.hasCeh, docsCount: payload.docs.length, updatedAt: payload.updatedAt } : x)),
+    `${staffName}: update counters (${slug})`
+  );
+  return payload;
+}
+
+async function uploadDocForModel(slug, fileObj) {
+  const info = sanitizeDocName(fileObj.name);
+  const bytes = new Uint8Array(await fileObj.arrayBuffer());
+  await putRepoFile(`models/${slug}/docs/${info.file}`, bytesToBase64(bytes), `${staffName}: add doc ${info.file} (${slug})`);
+  const { data, sha } = await fetchModelExtras(slug);
+  const url = `models/${encodeURIComponent(slug)}/docs/${encodeURIComponent(info.file)}`;
+  const nextDocs = data.docs.filter((d) => d.file !== info.file);
+  nextDocs.push({ file: info.file, name: info.name, ext: info.ext, kind: info.kind, size: bytes.length, url });
+  nextDocs.sort((a, b) => a.file.localeCompare(b.file, 'ru'));
+  return await saveModelExtras(slug, { ...data, docs: nextDocs }, sha);
+}
+
+async function deleteDocForModel(slug, filename) {
+  await deleteRepoFile(`models/${slug}/docs/${filename}`, `${staffName}: remove doc ${filename} (${slug})`);
+  const { data, sha } = await fetchModelExtras(slug);
+  const nextDocs = data.docs.filter((d) => d.file !== filename);
+  return await saveModelExtras(slug, { ...data, docs: nextDocs }, sha);
+}
+
+async function uploadCehForModel(slug, fileObj) {
+  let htmlText = await fileObj.text();
+  const viewerUrl = `${gh.baseUrl.replace(/\/+$/, '')}/m/${encodeURIComponent(slug)}/`;
+  if (htmlText.includes('/*__CLOUD_VIEWER_URL__*/""')) {
+    htmlText = htmlText.replace('/*__CLOUD_VIEWER_URL__*/""', JSON.stringify(viewerUrl));
+  }
+  await putRepoFile(`models/${slug}/ceh.html`, strToBase64(htmlText), `${staffName}: upload ceh.html (${slug})`);
+  const { data, sha } = await fetchModelExtras(slug);
+  return await saveModelExtras(slug, { ...data, hasCeh: true }, sha);
+}
+
+async function deleteCehForModel(slug) {
+  await deleteRepoFile(`models/${slug}/ceh.html`, `${staffName}: remove ceh.html (${slug})`);
+  const { data, sha } = await fetchModelExtras(slug);
+  return await saveModelExtras(slug, { ...data, hasCeh: false }, sha);
+}
+
+async function updateOwnModelMeta(slug, { title, note }) {
+  const prev = allModels.find((x) => x.slug === slug);
+  if (!prev || !isOwnModel(prev)) throw new Error('Редактировать можно только свои проекты');
+  const nextTitle = (title && title.trim()) || prev.title;
+  const nextNote = note !== undefined ? String(note).trim() : (prev.note || '');
+  const updated = { ...prev, title: nextTitle, note: nextNote, updatedAt: new Date().toISOString() };
+
+  // Обновляем страницу m/<slug>/index.html
+  const html = await buildStaticModelHtml(updated);
+  await putRepoFile(`m/${slug}/index.html`, strToBase64(html), `${staffName}: update meta (${slug})`);
+
+  // Обновляем meta внутри scene.json
+  const sceneFile = await getRepoFile(`models/${slug}/scene.json`);
+  if (sceneFile && sceneFile.content) {
+    try {
+      const sceneObj = JSON.parse(base64ToStr(sceneFile.content));
+      sceneObj.meta = { ...(sceneObj.meta || {}), title: nextTitle, note: nextNote };
+      await putRepoFile(`models/${slug}/scene.json`, strToBase64(JSON.stringify(sceneObj)), `${staffName}: update scene meta (${slug})`, sceneFile.sha);
+    } catch {}
+  }
+
+  await saveModelsIndex((list) => list.map((x) => (x.slug === slug ? updated : x)), `${staffName}: update index meta (${slug})`);
+  return updated;
+}
 
 const toastEl = document.getElementById('toast');
 let toastTimer;
@@ -330,8 +450,11 @@ async function publishB3DFile(file, { title, note, existingSlug }) {
     title: finalTitle,
     note: note !== undefined ? note.trim() : (prev?.note || ''),
     author: staffName || prev?.author || 'Команда',
+    authorLogin: staffLogin || prev?.authorLogin || '',
     originalFilename: file.name,
     hasThumb: Boolean(parsed.thumbnail),
+    hasCeh: Boolean(prev?.hasCeh),
+    docsCount: prev?.docsCount || 0,
     meshCount: parsed.meta.meshCount,
     animCount: parsed.meta.animCount,
     materialCount: parsed.meta.materialCount,
@@ -459,6 +582,7 @@ function renderModels() {
   const q = searchInput.value.trim().toLowerCase();
   const author = authorFilter.value;
   const filtered = allModels.filter((m) => {
+    if (onlyMineFilter && !isOwnModel(m)) return false;
     if (author && m.author !== author) return false;
     if (q && !`${m.title} ${m.note || ''} ${m.author || ''}`.toLowerCase().includes(q)) return false;
     return true;
@@ -469,19 +593,23 @@ function renderModels() {
   grid.innerHTML = '';
 
   if (filtered.length === 0) {
-    grid.innerHTML = '<div style="color:var(--muted);padding:12px">Проектов пока нет. Перетащите первый файл .b3d выше.</div>';
+    grid.innerHTML = '<div style="color:var(--muted);padding:12px">Проектов по этому фильтру пока нет. Перетащите файл .b3d выше.</div>';
     return;
   }
 
   const baseUrl = gh.baseUrl.replace(/\/+$/, '');
   for (const m of filtered) {
+    const own = isOwnModel(m);
     const link = m.publicUrl || `${baseUrl}/m/${encodeURIComponent(m.slug)}/`;
+    const clientLink = `${link}${link.includes('?') ? '&' : '?'}mode=client`;
+    const cehLink = `${baseUrl}/models/${encodeURIComponent(m.slug)}/ceh.html`;
     const thumb = m.hasThumb ? `./models/${encodeURIComponent(m.slug)}/thumb.png?t=${encodeURIComponent(m.updatedAt)}` : '';
     const card = document.createElement('article');
     card.className = 'card model-card';
     card.innerHTML = `
       <div class="model-thumb">
         <span class="author-tag">${escapeHtml(m.author || 'Команда')}</span>
+        ${own ? '<span class="own-tag">Мой проект</span>' : ''}
         ${thumb ? `<img src="${thumb}" alt="" onerror="this.style.display='none'">` : '<span style="color:var(--muted)">Нет превью</span>'}
       </div>
       <div class="model-body">
@@ -491,45 +619,237 @@ function renderModels() {
           <span>Деталей: ${m.meshCount || 0}</span>
           ${m.animCount ? `<span>• Анимаций: ${m.animCount}</span>` : ''}
           <span>• ${fmtDate(m.updatedAt)}</span>
+          ${!own ? '<span style="color:#64748b">• только просмотр</span>' : ''}
         </div>
         <div class="model-actions">
-          <button class="btn primary copy-btn">Ссылка 24/7</button>
+          <button class="btn primary copy-btn" title="Цеховая ссылка с позициями, сметой и чертежами">Ссылка 24/7 (Цех)</button>
+          <button class="btn copy-client-btn" style="background:#0f766e;color:#fff;border-color:#0f766e" title="Чистая ссылка для клиента (только 3D и подбор цветов)">👤 Для клиента</button>
           <a class="btn" href="${link}" target="_blank" rel="noopener">Открыть 3D</a>
-          <button class="btn replace-btn" title="Обновить модель без смены ссылки">Заменить .b3d</button>
-          <button class="btn danger del-btn">Удалить</button>
+          ${m.hasCeh ? `<a class="btn" href="${cehLink}" target="_blank" rel="noopener" style="background:#1e293b;color:#fff;border-color:#1e293b">🏭 Цех</a>` : ''}
+          ${own ? `
+            <button class="btn docs-toggle-btn" style="border-color:#2563eb;color:#1d4ed8">📄 Чертежи${m.docsCount ? ` (${m.docsCount})` : ''}</button>
+            <button class="btn ceh-upload-btn" title="Прикрепить или обновить файл *_Цех.html">${m.hasCeh ? '↻ Цех' : '🏭 Прикрепить Цех'}</button>
+            ${m.hasCeh ? '<button class="btn danger ceh-del-btn" title="Удалить файл KUZNECOV Цех из проекта">🗑 Цех</button>' : ''}
+            <button class="btn edit-meta-btn" title="Изменить название и заметку">✏️ Заметка</button>
+            <button class="btn replace-btn" title="Обновить .b3d без смены ссылки">Заменить .b3d</button>
+            <button class="btn danger del-btn">Удалить</button>
+          ` : ''}
         </div>
+        ${own ? `
+          <div class="docs-inline" style="display:none">
+            <div class="docs-drop">📄 Перетащите чертежи сюда или нажмите (PDF, PNG, JPG, DXF)</div>
+            <input class="docs-file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.dxf" multiple style="display:none" />
+            <div class="docs-inline-list"></div>
+          </div>
+          <div class="edit-inline" style="display:none">
+            <input class="input em-title" type="text" placeholder="Название проекта" />
+            <input class="input em-note" type="text" placeholder="Заметка для клиента / цеха" />
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn primary em-save" style="padding:6px 12px;font-size:12.5px">Сохранить</button>
+              <button type="button" class="btn em-cancel" style="padding:6px 12px;font-size:12.5px">Отмена</button>
+            </div>
+          </div>
+        ` : ''}
       </div>
     `;
 
     card.querySelector('.copy-btn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(link);
-        toast('Постоянная ссылка скопирована!');
+        toast('Цеховая ссылка скопирована!');
       } catch {
-        prompt('Ссылка для клиента:', link);
+        prompt('Ссылка для цеха:', link);
       }
     });
-    card.querySelector('.replace-btn').addEventListener('click', () => {
-      replaceSlug = m.slug;
-      replaceInput.click();
-    });
-    card.querySelector('.del-btn').addEventListener('click', async () => {
-      if (!confirm(`Удалить проект «${m.title}» из облака?`)) return;
-      toast('Удаляем проект…');
+    card.querySelector('.copy-client-btn').addEventListener('click', async () => {
       try {
-        await deleteRepoFile(`m/${m.slug}/index.html`, `${staffName}: remove ${m.slug}`);
-        await deleteRepoFile(`models/${m.slug}/scene.json`, `${staffName}: remove ${m.slug}`);
-        await deleteRepoFile(`models/${m.slug}/thumb.png`, `${staffName}: remove ${m.slug}`);
-        await saveModelsIndex((list) => list.filter((x) => x.slug !== m.slug), `${staffName}: remove ${m.slug} from index`);
-        toast('Проект удалён');
-        renderModels();
-      } catch (err) {
-        toast('Ошибка удаления: ' + err.message);
+        await navigator.clipboard.writeText(clientLink);
+        toast('Клиентская ссылка (с подбором цветов) скопирована!');
+      } catch {
+        prompt('Ссылка для клиента:', clientLink);
       }
     });
+
+    if (own) {
+      // Чертежи (загрузка / просмотр / удаление)
+      const docsToggleBtn = card.querySelector('.docs-toggle-btn');
+      const docsBox = card.querySelector('.docs-inline');
+      const docsListBox = card.querySelector('.docs-inline-list');
+      const docsDrop = card.querySelector('.docs-drop');
+      const docsInput = card.querySelector('.docs-file-input');
+
+      async function refreshCardDocs() {
+        docsListBox.innerHTML = '<div style="font-size:12px;color:var(--muted)">Загрузка списка…</div>';
+        const { data } = await fetchModelExtras(m.slug);
+        const list = data.docs || [];
+        docsToggleBtn.textContent = `📄 Чертежи${list.length ? ` (${list.length})` : ''}`;
+        docsListBox.innerHTML = '';
+        if (!list.length) {
+          docsListBox.innerHTML = '<div style="font-size:12px;color:var(--muted)">Чертежей пока нет. Перетащите PDF или фото выше.</div>';
+          return;
+        }
+        for (const doc of list) {
+          const row = document.createElement('div');
+          row.className = 'doc-mini-row';
+          const kb = doc.size >= 1024 * 1024 ? `${(doc.size / 1024 / 1024).toFixed(1)} МБ` : `${Math.max(1, Math.round((doc.size || 0) / 1024))} КБ`;
+          const ico = doc.kind === 'pdf' ? '📕' : (doc.kind === 'dxf' ? '📐' : '🖼');
+          const docUrl = `${baseUrl}/${doc.url}`;
+          row.innerHTML = `
+            <span>${ico}</span>
+            <span class="doc-mini-name" title=""></span>
+            <span style="font-size:11px;color:var(--muted)">${kb}</span>
+            <a class="btn" href="${docUrl}" target="_blank" rel="noopener" style="padding:3px 8px;font-size:11.5px">Открыть</a>
+            <button type="button" class="btn danger doc-del-btn" style="padding:3px 8px;font-size:11.5px" title="Удалить чертёж">×</button>
+          `;
+          row.querySelector('.doc-mini-name').textContent = doc.file;
+          row.querySelector('.doc-mini-name').title = doc.file;
+          row.querySelector('.doc-del-btn').addEventListener('click', async () => {
+            if (!confirm(`Удалить чертёж «${doc.file}» из облака?`)) return;
+            toast('Удаляем чертёж…');
+            try {
+              await deleteDocForModel(m.slug, doc.file);
+              toast('Чертёж удалён');
+              await refreshCardDocs();
+            } catch (err) {
+              toast('Ошибка: ' + err.message);
+            }
+          });
+          docsListBox.append(row);
+        }
+      }
+
+      async function handleUploadDocs(filesList) {
+        const files = Array.from(filesList || []);
+        if (!files.length) return;
+        toast(`Загружаем чертежей: ${files.length}…`);
+        let ok = 0;
+        for (const f of files) {
+          try {
+            await uploadDocForModel(m.slug, f);
+            ok++;
+          } catch (err) {
+            toast(`Ошибка ${f.name}: ${err.message}`);
+          }
+        }
+        docsInput.value = '';
+        if (ok > 0) toast(`Загружено чертежей: ${ok} (появятся в 3D через ~20 сек)`);
+        await refreshCardDocs();
+      }
+
+      docsToggleBtn.addEventListener('click', () => {
+        const show = docsBox.style.display === 'none';
+        docsBox.style.display = show ? 'grid' : 'none';
+        if (show) refreshCardDocs();
+      });
+      docsDrop.addEventListener('click', () => docsInput.click());
+      docsInput.addEventListener('change', () => handleUploadDocs(docsInput.files));
+      docsDrop.addEventListener('dragover', (e) => { e.preventDefault(); docsDrop.classList.add('dragover'); });
+      docsDrop.addEventListener('dragleave', () => docsDrop.classList.remove('dragover'));
+      docsDrop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        docsDrop.classList.remove('dragover');
+        if (e.dataTransfer.files.length) handleUploadDocs(e.dataTransfer.files);
+      });
+
+      // Цех (загрузить/удалить *_Цех.html)
+      card.querySelector('.ceh-upload-btn')?.addEventListener('click', () => {
+        cehUploadSlug = m.slug;
+        document.getElementById('ceh-upload-input').click();
+      });
+      card.querySelector('.ceh-del-btn')?.addEventListener('click', async () => {
+        if (!confirm(`Удалить файл KUZNECOV Цех из проекта «${m.title}»?`)) return;
+        toast('Удаляем Цех…');
+        try {
+          await deleteCehForModel(m.slug);
+          toast('Файл Цеха удалён');
+          renderModels();
+        } catch (err) {
+          toast('Ошибка: ' + err.message);
+        }
+      });
+
+      // Редактирование названия и заметки
+      const editBtn = card.querySelector('.edit-meta-btn');
+      const editBox = card.querySelector('.edit-inline');
+      if (editBtn && editBox) {
+        const emTitle = editBox.querySelector('.em-title');
+        const emNote = editBox.querySelector('.em-note');
+        editBtn.addEventListener('click', () => {
+          const show = editBox.style.display === 'none';
+          editBox.style.display = show ? 'grid' : 'none';
+          if (show) {
+            emTitle.value = m.title || '';
+            emNote.value = m.note || '';
+          }
+        });
+        editBox.querySelector('.em-cancel').addEventListener('click', () => { editBox.style.display = 'none'; });
+        editBox.querySelector('.em-save').addEventListener('click', async () => {
+          const saveBtn = editBox.querySelector('.em-save');
+          saveBtn.disabled = true;
+          saveBtn.textContent = 'Сохраняем…';
+          try {
+            await updateOwnModelMeta(m.slug, { title: emTitle.value, note: emNote.value });
+            toast('Проект обновлён!');
+            renderModels();
+          } catch (err) {
+            toast('Ошибка: ' + err.message);
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Сохранить';
+          }
+        });
+      }
+
+      card.querySelector('.replace-btn').addEventListener('click', () => {
+        replaceSlug = m.slug;
+        replaceInput.click();
+      });
+
+      card.querySelector('.del-btn').addEventListener('click', async () => {
+        if (!confirm(`Удалить проект «${m.title}» (включая чертежи и Цех) из облака?`)) return;
+        toast('Удаляем проект…');
+        try {
+          const { data } = await fetchModelExtras(m.slug);
+          for (const d of (data.docs || [])) {
+            await deleteRepoFile(`models/${m.slug}/docs/${d.file}`, `${staffName}: remove doc ${d.file}`);
+          }
+          await deleteRepoFile(`models/${m.slug}/ceh.html`, `${staffName}: remove ceh`);
+          await deleteRepoFile(`models/${m.slug}/extras.json`, `${staffName}: remove extras`);
+          await deleteRepoFile(`m/${m.slug}/index.html`, `${staffName}: remove ${m.slug}`);
+          await deleteRepoFile(`models/${m.slug}/scene.json`, `${staffName}: remove ${m.slug}`);
+          await deleteRepoFile(`models/${m.slug}/thumb.png`, `${staffName}: remove ${m.slug}`);
+          await saveModelsIndex((list) => list.filter((x) => x.slug !== m.slug), `${staffName}: remove ${m.slug} from index`);
+          toast('Проект удалён');
+          renderModels();
+        } catch (err) {
+          toast('Ошибка удаления: ' + err.message);
+        }
+      });
+    }
     grid.append(card);
   }
 }
+
+document.getElementById('only-mine-btn')?.addEventListener('click', (e) => {
+  onlyMineFilter = !onlyMineFilter;
+  e.currentTarget.classList.toggle('primary', onlyMineFilter);
+  renderModels();
+});
+
+document.getElementById('ceh-upload-input')?.addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!f || !cehUploadSlug) return;
+  const slugToUp = cehUploadSlug;
+  cehUploadSlug = null;
+  toast(`Загружаем «${f.name}» в облако…`);
+  try {
+    await uploadCehForModel(slugToUp, f);
+    toast('KUZNECOV Цех прикреплён к проекту (появится в 3D через ~20 сек)!');
+    renderModels();
+  } catch (err) {
+    toast('Ошибка загрузки Цеха: ' + err.message);
+  }
+});
 
 searchInput.addEventListener('input', renderModels);
 authorFilter.addEventListener('change', renderModels);
@@ -544,6 +864,7 @@ document.getElementById('refresh-btn').addEventListener('click', async () => {
 async function enterCabinet(session) {
   gh.token = session.token;
   staffName = session.name;
+  staffLogin = session.login || '';
   document.getElementById('current-user-name').textContent = staffName;
   document.getElementById('login-view').style.display = 'none';
   document.getElementById('app-view').style.display = 'block';

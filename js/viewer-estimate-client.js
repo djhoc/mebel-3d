@@ -85,7 +85,7 @@ function classifySlide(combinedText) {
   let type = null;
   if (/метабокс|metabox/i.test(s)) {
     type = 'Метабокс';
-  } else if (/тандембокс|tandembox|антар|antaro|леграбокс|legrabox|иннотех|innotech|авантек|avantech|система\s*выдвиж|бокс.*ящик|ящик.*бокс|slimbox|swimbox|modern\s*box|axis\s*pro|vertex/i.test(s)) {
+  } else if (/тандембокс|tandembox|артбокс|artbox|антар|antaro|леграбокс|legrabox|иннотех|innotech|авантек|avantech|система\s*выдвиж|комплект\s*ящик|бокс.*ящик|ящик.*бокс|slimbox|swimbox|modern\s*box|axis\s*pro|vertex/i.test(s)) {
     type = 'Тандембокс';
   } else if (/скрыт|tandem(?!box)|мовенто|movento|квадро|quadro|актро|actro|скрытого/i.test(s)) {
     type = 'Скрытого монтажа';
@@ -149,12 +149,10 @@ function classifyOtherHardware(name, parentName) {
     const lbl = h ? `Опора регулируемая h=${h[1]} мм` : 'Опора регулируемая';
     return { category: 'other', key: `leg_${h ? h[1] : 0}`, label: lbl, unit: 'шт' };
   }
-  if (/ручк/i.test(comb)) {
-    const len = comb.match(/(?:L|l)\s*=\s*(\d{2,4})/) || comb.match(/\b(96|128|160|192|224|256|320|416|480|600|800|1000)\b/);
-    const isProf = /профил|торц|gola|гола/i.test(comb);
-    const base = isProf ? 'Ручка-профиль' : 'Ручка мебельная';
-    const lbl = len ? `${base} L=${len[1]} мм` : base;
-    return { category: 'other', key: `handle_${isProf ? 'p' : 's'}_${len ? len[1] : 0}`, label: lbl, unit: 'шт' };
+  if (/ручк/i.test(raw) && !/фасад|двер|створк|шкаф|тумб|модул|секц|короб|ящик/i.test(raw)) {
+    const len = raw.match(/(?:L|l)\s*=\s*(\d{2,4})/) || raw.match(/\b(96|128|160|192|224|256|320|416|480|600|800|1000)\b/);
+    const lbl = len ? `Ручка мебельная L=${len[1]} мм` : 'Ручка мебельная';
+    return { category: 'other', key: `handle_${len ? len[1] : 0}`, label: lbl, unit: 'шт' };
   }
   if (/полкодерж/i.test(comb)) {
     return { category: 'other', key: 'shelf_pin', label: 'Полкодержатель', unit: 'шт' };
@@ -286,17 +284,20 @@ export function buildProjectEstimate(sceneData) {
           nextFlags = { ...nextFlags, inHinge: true };
         }
 
-        // Одиночный блок комплекта направляющих / ящика (TANDEMBOX_antaro_M500, Скрытые 450 и т.д.)
-        const hasChildSlideBlock = n.children.some((c) =>
+        // Одиночный блок комплекта направляющих / ящика (TANDEMBOX_antaro_M500, M’Artbox 13M Soft Комплект ящика, Скрытые 450 и т.д.)
+        const SLIDE_UNIT_RE = /(?:tandembox|тандембокс|metabox|метабокс|артбокс|artbox|антар|antaro|legrabox|леграбокс|movento|мовенто|quadro|квадро|комплект\s*ящик|скрыт.*направ|направ.*скрыт|шарик.*направ|направ.*шарик)/i;
+        const SLIDE_SUBPART_RE = /релинг|держател|креплени|заглушк|царга\s*(лев|прав)/i;
+        const isExactDrawerKit = /комплект\s*ящик|(?:tandembox|тандембокс|metabox|метабокс|артбокс|artbox|legrabox|леграбокс).*(?:500|450|400|350|300|550|600|270)/i.test(name);
+        const hasChildSlideBlock = !isExactDrawerKit && n.children.some((c) =>
           Array.isArray(c.children) &&
           c.children.length > 0 &&
-          /(?:tandembox|тандембокс|metabox|метабокс|направляющ|скрыт|movento|quadro)/i.test(String(c.name || ''))
+          SLIDE_UNIT_RE.test(String(c.name || ''))
         );
         const looksLikeDrawerHardwareUnit =
           !flags.inSlide &&
           !hasChildSlideBlock &&
-          /(?:tandembox|тандембокс|metabox|метабокс|антар|antaro|legrabox|леграбокс|movento|мовенто|quadro|квадро|скрыт.*направ|направ.*скрыт|шарик.*направ|направ.*шарик)/i.test(name) &&
-          !/релинг|держател|креплени|заглушк|царга\s*(лев|прав)/i.test(name);
+          SLIDE_UNIT_RE.test(name) &&
+          !SLIDE_SUBPART_RE.test(name);
 
         if (looksLikeDrawerHardwareUnit) {
           const slide = classifySlide(`${name} ${kidsNames} ${parentName}`);
@@ -306,10 +307,10 @@ export function buildProjectEstimate(sceneData) {
           }
         }
 
-        // Блок одной ручки или опоры (содержит крепёжные наколки и 3D-меш, без панелей)
+        // Блок одной ручки или опоры (только если само имя узла — ручка/опора, НЕ фасад/дверь!)
         const hasSubPanel = n.children.some((c) => c.type === 4002);
-        if (!hasSubPanel && !flags.inHandle && /ручк/i.test(name) && !/ручки\s|комплект/i.test(name)) {
-          const hItem = classifyOtherHardware(name, parentName);
+        if (!hasSubPanel && !flags.inHandle && /ручк/i.test(name) && !/фасад|двер|створк|шкаф|тумб|модул|ручки\s|комплект/i.test(name)) {
+          const hItem = classifyOtherHardware(name, '');
           if (hItem) {
             addCount(otherMap, hItem, 1);
             nextFlags = { ...nextFlags, inHandle: true };

@@ -2151,7 +2151,7 @@ body.client-mode .ctx-menu {
 }
 .cz-grid-solid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 .cz-swatch {
@@ -2165,6 +2165,8 @@ body.client-mode .ctx-menu {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
 }
 .dark-theme .cz-swatch { background: rgba(255, 255, 255, 0.06); }
 .cz-swatch:hover, .cz-tex-card:hover {
@@ -2179,7 +2181,7 @@ body.client-mode .ctx-menu {
 }
 .cz-grid-tex {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 .cz-grid-tex.hidden { display: none; }
@@ -2194,6 +2196,8 @@ body.client-mode .ctx-menu {
   flex-direction: column;
   gap: 4px;
   text-align: left;
+  min-width: 0;
+  overflow: hidden;
 }
 .dark-theme .cz-tex-card { background: rgba(255, 255, 255, 0.06); }
 .cz-tex-img {

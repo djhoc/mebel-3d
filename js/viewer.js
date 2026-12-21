@@ -8,7 +8,11 @@ import {
   createCommentsController,
   createAssemblyController,
   createQrScannerController,
-} from './viewer-extras.js?v=29';
+} from './viewer-extras.js?v=30';
+import {
+  renderEstimatePanel,
+  createClientShowroomController,
+} from './viewer-estimate-client.js?v=30';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -1763,6 +1767,7 @@ const detailRCtrl = createDetailRController({ collectRecordMeshes, holeMeshes, s
 let commentsCtrl = null;
 let assemblyCtrl = null;
 let qrScannerCtrl = null;
+let clientShowroomCtrl = null;
 
 function copyLinkToRecord(rec) {
   if (!rec) return;
@@ -2447,6 +2452,7 @@ if (ctxMenuEl) {
 
 renderer.domElement.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (clientShowroomCtrl && clientShowroomCtrl.isClientMode) return;
   if (rmbDownPos && Math.hypot(e.clientX - rmbDownPos.x, e.clientY - rmbDownPos.y) > 6) return;
   const hits = raycastVisibleMeshes(e.clientX, e.clientY);
   if (!hits.length) { hideCtxMenu(); return; }
@@ -2571,6 +2577,19 @@ renderer.domElement.addEventListener('pointerup', (e) => {
       previewLine.visible = false;
       previewStartDot.visible = false;
       liveLabelEl.style.display = 'none';
+    }
+    return;
+  }
+
+  // В клиентском режиме клик по дверце/ящику сразу её открывает/закрывает, без цеховой карточки детали
+  if (clientShowroomCtrl && clientShowroomCtrl.isClientMode) {
+    const hits = raycastVisibleMeshes(e.clientX, e.clientY);
+    if (hits.length) {
+      const animRec = hits[0].object.userData.animRecord;
+      if (animRec) {
+        animRec.target = animRec.target > 0.5 ? 0 : 1;
+        showBanner(animRec.target ? 'Открываем элемент…' : 'Закрываем элемент…', 1200);
+      }
     }
     return;
   }
@@ -3511,10 +3530,12 @@ document.querySelectorAll('.panel-tab').forEach((tab) => {
   tab.addEventListener('click', () => {
     document.querySelectorAll('.panel-tab').forEach((t) => t.classList.remove('active'));
     tab.classList.add('active');
-    const isObj = tab.dataset.tab === 'objects';
-    document.getElementById('panel-objects').style.display = isObj ? '' : 'none';
-    document.getElementById('panel-objects-tools').style.display = isObj ? '' : 'none';
-    document.getElementById('panel-materials').style.display = isObj ? 'none' : '';
+    const mode = tab.dataset.tab;
+    document.getElementById('panel-objects').style.display = mode === 'objects' ? '' : 'none';
+    document.getElementById('panel-objects-tools').style.display = mode === 'objects' ? '' : 'none';
+    document.getElementById('panel-materials').style.display = mode === 'materials' ? '' : 'none';
+    const estEl = document.getElementById('panel-estimate');
+    if (estEl) estEl.style.display = mode === 'estimate' ? '' : 'none';
   });
 });
 
@@ -3603,6 +3624,30 @@ async function init() {
     if (window.__updateClipBounds) window.__updateClipBounds();
     setCameraView('iso', true);
     populateSidePanel(rootRecs, currentMatMap);
+    renderEstimatePanel(document.getElementById('panel-estimate'), sceneData, { showBanner });
+
+    // Клиентский режим (?mode=client) + смена цветов корпуса, фасадов и столешницы
+    clientShowroomCtrl = createClientShowroomController({
+      allNodeRecords,
+      isFacadeNode,
+      isWallNode,
+      renderer,
+      textureLoader,
+      decorCatalog,
+      basePath,
+      viewerMode,
+      refreshMaterialModes,
+      getShowTextures: () => showTextures,
+      showBanner,
+      onPanelToggle: (open) => {
+        if (open) {
+          if (commentsCtrl) commentsCtrl.closePanel();
+          sidePanel.classList.add('hidden');
+          btnPanel.classList.remove('active');
+        }
+        if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', open || !sidePanel.classList.contains('hidden'));
+      },
+    });
 
     if (animatedItems.length > 0) {
       btnAnim.style.display = 'inline-flex';
@@ -3658,8 +3703,9 @@ async function init() {
         if (open) {
           sidePanel.classList.add('hidden');
           btnPanel.classList.remove('active');
+          if (clientShowroomCtrl) clientShowroomCtrl.closeColorsPanel();
         }
-        if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', open || !sidePanel.classList.contains('hidden'));
+        if (viewCubeWrap) viewCubeWrap.classList.toggle('shifted', open || !sidePanel.classList.contains('hidden') || Boolean(clientShowroomCtrl && clientShowroomCtrl.isColorsOpen()));
       },
     });
     await commentsCtrl.load();
@@ -3674,7 +3720,12 @@ async function init() {
       }
     }
 
-    showBanner('Клик по детали — свойства и Присадка -R • ПКМ — быстрое меню', 4200);
+    showBanner(
+      clientShowroomCtrl && clientShowroomCtrl.isClientMode
+        ? 'Нажмите «🎨 Цвета» чтобы примерить цвета корпуса и фасадов • Клик по дверце — открыть'
+        : 'Клик по детали — свойства и Присадка -R • ПКМ — быстрое меню',
+      4200
+    );
     loaderEl.classList.add('hidden');
   } catch (err) {
     loaderText.textContent = `Ошибка: ${err.message}`;

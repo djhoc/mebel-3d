@@ -895,10 +895,47 @@ export function createClientShowroomController({
 }
 
 // =========================================================================
-// 3. ЧЕРТЕЖИ ПРОЕКТА (PDF / ФОТО / DXF) И КНОПКА «🏭 ЦЕХ» В 3D-ПРОСМОТРЩИКЕ
+// 3. ЧЕРТЕЖИ ПРОЕКТА (PDF / ФОТО / DXF — ПРОСМОТР, ЗАГРУЗКА И УДАЛЕНИЕ В 3D) И КНОПКА «🏭 ЦЕХ»
 // =========================================================================
 
-export async function initWorkshopExtrasController({ slug, viewerMode, basePath, isClientMode }) {
+const STAFF_SESSION_KEY = 'mebel3d_staff_session_v2';
+const GH_API = 'https://api.github.com';
+
+function bytesToB64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+function strToB64(str) {
+  return bytesToB64(new TextEncoder().encode(str));
+}
+function b64ToStr(b64) {
+  const bin = atob(String(b64 || '').replace(/\s/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+function getOwnStaffSession(sceneMeta) {
+  try {
+    const raw = localStorage.getItem(STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (!s || !s.token) return null;
+    const mAuthor = String(sceneMeta?.author || '').trim().toLowerCase();
+    const mLogin = String(sceneMeta?.authorLogin || '').trim().toLowerCase();
+    const sName = String(s.name || '').trim().toLowerCase();
+    const sLogin = String(s.login || '').trim().toLowerCase();
+    const isOwner = (mLogin && sLogin && mLogin === sLogin) || (mAuthor && sName && mAuthor === sName);
+    return isOwner ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function initWorkshopExtrasController({ slug, viewerMode, basePath, config, sceneMeta, showBanner, isClientMode }) {
   if (isClientMode) return;
   const btnDocs = document.getElementById('btn-docs');
   const docsBadge = document.getElementById('docs-badge');
@@ -909,20 +946,94 @@ export async function initWorkshopExtrasController({ slug, viewerMode, basePath,
   const openTabEl = document.getElementById('docs-open-tab');
   const dlLinkEl = document.getElementById('docs-download-link');
   const subEl = document.getElementById('docs-modal-sub');
+  const uploadBtn = document.getElementById('docs-upload-btn');
+  const uploadInput = document.getElementById('docs-upload-input');
+
+  const staffSession = viewerMode === 'static' ? getOwnStaffSession(sceneMeta) : null;
+  const ghMeta = config?.github || {};
+  const canManageDocs = viewerMode === 'local' || Boolean(staffSession && ghMeta.owner && ghMeta.repo);
+
+  async function ghReq(method, endpoint, body) {
+    const headers = {
+      Authorization: `Bearer ${staffSession.token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    const opts = { method, headers };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(`${GH_API}${endpoint}`, opts);
+    const txt = await r.text();
+    let d = null;
+    try { d = txt ? JSON.parse(txt) : null; } catch { d = { message: txt }; }
+    return { ok: r.ok, status: r.status, data: d };
+  }
+
+  async function ghGetFile(repoPath) {
+    const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+    const branch = ghMeta.branch || 'main';
+    const r = await ghReq('GET', `/repos/${encodeURIComponent(ghMeta.owner)}/${encodeURIComponent(ghMeta.repo)}/contents/${enc}?ref=${encodeURIComponent(branch)}&_=${Date.now()}`);
+    return r.ok ? r.data : null;
+  }
+
+  async function ghPutFile(repoPath, b64Content, msg, sha) {
+    const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+    const branch = ghMeta.branch || 'main';
+    let useSha = sha;
+    if (!useSha) {
+      const ex = await ghGetFile(repoPath);
+      if (ex?.sha) useSha = ex.sha;
+    }
+    const payload = { message: msg, content: b64Content, branch };
+    if (useSha) payload.sha = useSha;
+    const r = await ghReq('PUT', `/repos/${encodeURIComponent(ghMeta.owner)}/${encodeURIComponent(ghMeta.repo)}/contents/${enc}`, payload);
+    if (!r.ok) throw new Error(r.data?.message || `HTTP ${r.status}`);
+  }
+
+  async function ghDeleteFile(repoPath, msg) {
+    const ex = await ghGetFile(repoPath);
+    if (!ex?.sha) return;
+    const enc = repoPath.split('/').map(encodeURIComponent).join('/');
+    const branch = ghMeta.branch || 'main';
+    await ghReq('DELETE', `/repos/${encodeURIComponent(ghMeta.owner)}/${encodeURIComponent(ghMeta.repo)}/contents/${enc}`, {
+      message: msg,
+      sha: ex.sha,
+      branch,
+    });
+  }
+
+  async function syncRemoteExtras(nextDocs, hasCehFlag) {
+    const payload = {
+      hasCeh: Boolean(hasCehFlag),
+      cehUrl: hasCehFlag ? `models/${encodeURIComponent(slug)}/ceh.html` : '',
+      docs: nextDocs,
+      updatedAt: new Date().toISOString(),
+    };
+    await ghPutFile(`models/${slug}/extras.json`, strToB64(JSON.stringify(payload, null, 2)), `${staffSession.name}: update extras (${slug})`);
+    // Обновляем счётчик docsCount в models/index.json
+    const idxFile = await ghGetFile('models/index.json');
+    if (idxFile && idxFile.content) {
+      try {
+        const list = JSON.parse(b64ToStr(idxFile.content));
+        if (Array.isArray(list)) {
+          const nextList = list.map((x) => (x.slug === slug ? { ...x, docsCount: nextDocs.length, updatedAt: payload.updatedAt } : x));
+          await ghPutFile('models/index.json', strToB64(JSON.stringify(nextList, null, 2)), `${staffSession.name}: docs count (${slug})`, idxFile.sha);
+        }
+      } catch {}
+    }
+  }
 
   const extrasUrl = viewerMode === 'static'
     ? `${basePath}models/${encodeURIComponent(slug)}/extras.json?v=${Date.now()}`
     : `/api/models/${encodeURIComponent(slug)}/extras`;
 
-  let data = null;
+  let data = { hasCeh: false, cehUrl: '', docs: [] };
   try {
     const r = await fetch(extrasUrl);
-    if (!r.ok) return;
-    data = await r.json();
-  } catch {
-    return;
-  }
-  if (!data) return;
+    if (r.ok) data = await r.json();
+  } catch {}
 
   const resolveUrl = (u) => {
     if (!u) return '';
@@ -935,32 +1046,48 @@ export async function initWorkshopExtrasController({ slug, viewerMode, basePath,
     btnCeh.style.display = 'inline-flex';
   }
 
-  const docs = Array.isArray(data.docs) ? data.docs : [];
-  if (!docs.length || !btnDocs || !modal) return;
+  let docs = Array.isArray(data.docs) ? data.docs : [];
+  if (!btnDocs || !modal) return;
+  if (!docs.length && !canManageDocs) return;
 
-  if (docsBadge) docsBadge.textContent = String(docs.length);
-  btnDocs.style.display = 'inline-flex';
+  if (canManageDocs && uploadBtn) {
+    uploadBtn.style.display = 'inline-flex';
+  }
 
-  const fmtSize = (b) => b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} МБ` : `${Math.max(1, Math.round(b / 1024))} КБ`;
+  function updateDocsButton() {
+    if (docsBadge) {
+      docsBadge.textContent = String(docs.length);
+      docsBadge.style.display = docs.length > 0 ? '' : 'none';
+    }
+    btnDocs.style.display = (docs.length > 0 || canManageDocs) ? 'inline-flex' : 'none';
+  }
+  updateDocsButton();
+
+  const fmtSize = (b) => b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} МБ` : `${Math.max(1, Math.round((b || 0) / 1024))} КБ`;
   const kindIcon = (k) => k === 'pdf' ? '📕' : (k === 'dxf' ? '📐' : '🖼');
-
   let activeIdx = 0;
 
   function showDoc(idx) {
-    activeIdx = idx;
-    const d = docs[idx];
-    if (!d) return;
-    const url = resolveUrl(d.url);
-    if (openTabEl) openTabEl.href = url;
-    if (dlLinkEl) {
-      dlLinkEl.href = url;
-      dlLinkEl.download = d.file || 'drawing';
+    if (!docs.length) {
+      if (openTabEl) openTabEl.style.display = 'none';
+      if (dlLinkEl) dlLinkEl.style.display = 'none';
+      if (subEl) subEl.textContent = canManageDocs ? 'Нажмите «+ Загрузить чертёж» чтобы добавить PDF, фото или DXF' : 'Чертежей пока нет';
+      previewEl.innerHTML = `
+        <div class="docs-dxf-box">
+          <div style="font-size:44px">📄</div>
+          <div style="font-size:15px;font-weight:700">Чертежей в этом проекте пока нет</div>
+          <div style="font-size:13px;color:#64748b">Поддерживаются файлы PDF, PNG, JPG и DXF</div>
+        </div>`;
+      return;
     }
+    activeIdx = Math.max(0, Math.min(idx, docs.length - 1));
+    const d = docs[activeIdx];
+    const url = resolveUrl(d.url);
+    if (openTabEl) { openTabEl.style.display = 'inline-flex'; openTabEl.href = url; }
+    if (dlLinkEl) { dlLinkEl.style.display = 'inline-flex'; dlLinkEl.href = url; dlLinkEl.download = d.file || 'drawing'; }
     if (subEl) subEl.textContent = `${d.file} • ${fmtSize(d.size || 0)}`;
 
-    listEl.querySelectorAll('.docs-item').forEach((el, i) => {
-      el.classList.toggle('active', i === idx);
-    });
+    listEl.querySelectorAll('.docs-item').forEach((el, i) => el.classList.toggle('active', i === activeIdx));
 
     if (d.kind === 'pdf') {
       previewEl.innerHTML = `<iframe src="${url}#view=FitH" title="${d.file.replace(/"/g, '&quot;')}"></iframe>`;
@@ -977,24 +1104,121 @@ export async function initWorkshopExtrasController({ slug, viewerMode, basePath,
     }
   }
 
-  listEl.innerHTML = '';
-  docs.forEach((d, idx) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'docs-item';
-    b.innerHTML = `
-      <span class="docs-item-ico">${kindIcon(d.kind)}</span>
-      <span class="docs-item-meta">
-        <span class="docs-item-name"></span>
-        <span class="docs-item-sub">${(d.ext || '').replace('.', '').toUpperCase()} • ${fmtSize(d.size || 0)}</span>
-      </span>`;
-    b.querySelector('.docs-item-name').textContent = d.name || d.file;
-    b.addEventListener('click', () => showDoc(idx));
-    listEl.append(b);
+  async function removeDoc(doc) {
+    if (!confirm(`Удалить файл «${doc.file}» из этого проекта (включая облако)?`)) return;
+    if (showBanner) showBanner(`Удаляем «${doc.file}»…`, 2500);
+    try {
+      if (viewerMode === 'local') {
+        const r = await fetch(`/api/models/${encodeURIComponent(slug)}/docs/${encodeURIComponent(doc.file)}`, { method: 'DELETE' });
+        if (!r.ok) throw new Error('Не удалось удалить файл');
+        const resData = await r.json();
+        docs = resData.docs || [];
+      } else if (staffSession) {
+        await ghDeleteFile(`models/${slug}/docs/${doc.file}`, `${staffSession.name}: remove doc ${doc.file}`);
+        docs = docs.filter((x) => x.file !== doc.file);
+        await syncRemoteExtras(docs, data.hasCeh);
+      }
+      updateDocsButton();
+      renderList();
+      showDoc(Math.min(activeIdx, Math.max(0, docs.length - 1)));
+      if (showBanner) showBanner('Файл удалён из проекта!', 2200);
+    } catch (err) {
+      alert('Ошибка удаления: ' + err.message);
+    }
+  }
+
+  async function addDocs(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (showBanner) showBanner(`Загружаем файлов: ${files.length}…`, 3000);
+    for (const f of files) {
+      try {
+        if (viewerMode === 'local') {
+          const r = await fetch(`/api/models/${encodeURIComponent(slug)}/docs?filename=${encodeURIComponent(f.name)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: f,
+          });
+          if (!r.ok) {
+            const err = await r.json().catch(() => ({}));
+            throw new Error(err.error || r.status);
+          }
+          const resData = await r.json();
+          docs = resData.docs || docs;
+        } else if (staffSession) {
+          const m = f.name.match(/(\.[^.]+)$/);
+          const ext = m ? m[1].toLowerCase() : '';
+          if (!new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.dxf']).has(ext)) {
+            throw new Error('Поддерживаются только PDF, PNG, JPG, WEBP, DXF');
+          }
+          const cleanBase = f.name.slice(0, -ext.length).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110);
+          const safeFile = `${cleanBase}${ext}`;
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          await ghPutFile(`models/${slug}/docs/${safeFile}`, bytesToB64(bytes), `${staffSession.name}: add doc ${safeFile}`);
+          const url = `models/${encodeURIComponent(slug)}/docs/${encodeURIComponent(safeFile)}`;
+          docs = docs.filter((x) => x.file !== safeFile);
+          docs.push({
+            file: safeFile,
+            name: cleanBase,
+            ext,
+            kind: ext === '.pdf' ? 'pdf' : (ext === '.dxf' ? 'dxf' : 'image'),
+            size: bytes.length,
+            url,
+          });
+          docs.sort((a, b) => a.file.localeCompare(b.file, 'ru'));
+          await syncRemoteExtras(docs, data.hasCeh);
+        }
+      } catch (err) {
+        alert(`Ошибка загрузки ${f.name}: ${err.message}`);
+      }
+    }
+    updateDocsButton();
+    renderList();
+    showDoc(docs.length - 1);
+    if (showBanner) showBanner('Чертежи загружены в проект!', 2500);
+  }
+
+  function renderList() {
+    listEl.innerHTML = '';
+    if (!docs.length) {
+      listEl.innerHTML = '<div style="font-size:12px;color:#64748b;padding:8px">Список пуст</div>';
+      return;
+    }
+    docs.forEach((d, idx) => {
+      const row = document.createElement('div');
+      row.className = 'docs-item' + (idx === activeIdx ? ' active' : '');
+      row.innerHTML = `
+        <span class="docs-item-ico">${kindIcon(d.kind)}</span>
+        <span class="docs-item-meta" style="flex:1">
+          <span class="docs-item-name"></span>
+          <span class="docs-item-sub">${(d.ext || '').replace('.', '').toUpperCase()} • ${fmtSize(d.size || 0)}</span>
+        </span>
+        ${canManageDocs ? '<button type="button" class="docs-item-del" title="Удалить файл из проекта">🗑</button>' : ''}
+      `;
+      row.querySelector('.docs-item-name').textContent = d.name || d.file;
+      row.addEventListener('click', () => showDoc(idx));
+      const delBtn = row.querySelector('.docs-item-del');
+      if (delBtn) {
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          removeDoc(d);
+        });
+      }
+      listEl.append(row);
+    });
+  }
+
+  renderList();
+
+  uploadBtn?.addEventListener('click', () => uploadInput?.click());
+  uploadInput?.addEventListener('change', async () => {
+    await addDocs(uploadInput.files);
+    uploadInput.value = '';
   });
 
   btnDocs.addEventListener('click', () => {
     modal.classList.remove('hidden');
+    renderList();
     showDoc(activeIdx);
   });
   document.getElementById('docs-close-btn')?.addEventListener('click', () => modal.classList.add('hidden'));

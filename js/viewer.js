@@ -1895,21 +1895,10 @@ const bboxGroup = new THREE.Group();
 scene.add(bboxGroup);
 const cadDimLabels = []; // 3D-надписи размеров прямо на размерных линиях (как в БАЗИС/CAD)
 
-const DIM_THEMES = {
-  teal: { light: '#0f766e', dark: '#2dd4bf', lightHex: 0x0f766e, darkHex: 0x2dd4bf },
-  blue: { light: '#0284c7', dark: '#38bdf8', lightHex: 0x0284c7, darkHex: 0x38bdf8 },
-  red:  { light: '#dc2626', dark: '#f87171', lightHex: 0xdc2626, darkHex: 0xf87171 },
-};
-
-function getDimColorHex(themeKey) {
-  const th = DIM_THEMES[themeKey] || DIM_THEMES.teal;
-  return isDark ? th.darkHex : th.lightHex;
-}
-
-function getDimColorCss(themeKey) {
-  const th = DIM_THEMES[themeKey] || DIM_THEMES.teal;
-  return isDark ? th.dark : th.light;
-}
+const DIM_RED = 0xf12e35;
+const DIM_CSS = '#' + DIM_RED.toString(16);
+function getDimColorHex() { return DIM_RED; }
+function getDimColorCss() { return DIM_CSS; }
 
 function drawCadLabelCanvas(canvas, text, themeKey) {
   const ctx = canvas.getContext('2d');
@@ -1932,7 +1921,7 @@ function drawCadLabelCanvas(canvas, text, themeKey) {
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 7;
-  ctx.strokeStyle = isDark ? 'rgba(18, 22, 30, 0.82)' : 'rgba(255, 255, 255, 0.88)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.94)';
   ctx.strokeText(text, 0, 0);
   ctx.fillStyle = getDimColorCss(themeKey);
   ctx.fillText(text, 0, 0);
@@ -1950,7 +1939,7 @@ function createCadDimLabel(parentGroup, a, b, text, themeKey = 'teal', renderOrd
 
   const geo = new THREE.PlaneGeometry(aspect, 1);
   const mat = new THREE.MeshBasicMaterial({
-    map: tex,
+    map: tex, toneMapped: false,
     transparent: true,
     depthTest: false,
     depthWrite: false,
@@ -2067,6 +2056,8 @@ rulerOverlay.appendChild(snapMarkerEl);
 
 const liveLabelEl = document.createElement('div');
 liveLabelEl.className = 'ruler-label live';
+liveLabelEl.style.background = '#fff';
+liveLabelEl.style.color = DIM_CSS;
 liveLabelEl.style.display = 'none';
 rulerOverlay.appendChild(liveLabelEl);
 
@@ -2105,7 +2096,7 @@ rulerOrthoBtn.addEventListener('click', (e) => {
 
 const previewLine = new THREE.Line(
   new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-  new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false })
+  new THREE.LineBasicMaterial({ color: DIM_RED, toneMapped: false, depthTest: false })
 );
 previewLine.renderOrder = 999;
 previewLine.visible = false;
@@ -2143,7 +2134,7 @@ function createArrowTip(tipPoint, dirOut, headLen, renderOrder) {
   const geo = new THREE.ConeGeometry(0.32, 1, 16);
   geo.translate(0,-0.5,0);
   const tip = new THREE.Mesh(geo,new THREE.MeshBasicMaterial({
-    color: 0xf12e35, toneMapped: false, depthTest: false, depthWrite: false,
+    color: DIM_RED, toneMapped: false, depthTest: false, depthWrite: false,
     side: THREE.DoubleSide
   }));
   tip.position.copy(tipPoint);
@@ -2158,7 +2149,7 @@ function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
   const len = a.distanceTo(b);
   const line = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([a, b]),
-    new THREE.LineBasicMaterial({ color: colorHex, depthTest: false })
+    new THREE.LineBasicMaterial({ color: colorHex, toneMapped: false, depthTest: false })
   );
   line.renderOrder = renderOrderBase;
   parentGroup.add(line);
@@ -2205,7 +2196,7 @@ function rebuildBBoxDims() {
   const themeKey = 'teal';
   const col = getDimColorHex(themeKey);
   const grp = new THREE.Group();
-  const extMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.55, depthTest: false });
+  const extMat = new THREE.LineBasicMaterial({ color: col, toneMapped: false, transparent: true, opacity: 0.55, depthTest: false });
 
   const addDimWithExt = (pA, pB, eA, eB) => {
     const len = addDimensionLine(grp, pA, pB, col, 980);

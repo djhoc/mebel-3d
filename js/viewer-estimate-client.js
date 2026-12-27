@@ -778,7 +778,7 @@ export function createClientShowroomController({
 
       <div class="cz-footer">
         <button id="cz-reset-btn" type="button" class="mini-btn" style="flex:1">↺ Сбросить к проекту</button>
-        <button id="cz-shot-btn" type="button" class="mini-btn primary" style="flex:1">📷 Сохранить фото</button>
+
       </div>
     `;
 
@@ -807,9 +807,7 @@ export function createClientShowroomController({
     });
 
     bodyEl.querySelector('#cz-reset-btn')?.addEventListener('click', resetAllZones);
-    bodyEl.querySelector('#cz-shot-btn')?.addEventListener('click', () => {
-      document.getElementById('btn-shot-png')?.click();
-    });
+
 
     // Поиск по всему каталогу (257 Egger + 214 RAL = 471 декор)
     const searchInp = bodyEl.querySelector('#cz-search');

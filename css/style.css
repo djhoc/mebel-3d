@@ -2360,3 +2360,15 @@ body.client-mode .ctx-menu {
   .ruler-hud { bottom:58px; gap:2px; padding:4px; }
   .ruler-hud-btn { min-height:32px; padding:3px 6px; }
 }
+
+.ruler-origin {
+  position: absolute; top: -5px; left: -5px;
+  box-sizing: border-box; width: 10px; height: 10px;
+  border: 2px solid #1261e8; border-radius: 50%;
+  box-shadow: 0 0 0 1px white, inset 0 0 0 1px white;
+  pointer-events: none;
+}
+@media (max-width: 510px) {
+  .ruler-hud-btn { min-width: 0; padding-inline: 3px; flex: 1 1 0; }
+  .dock-btn { min-height: 40px; padding-inline: clamp(5px, 2vw, 10px); }
+}

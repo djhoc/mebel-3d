@@ -8,7 +8,7 @@
   <meta property="og:description" content="Интерактивный 3D-просмотр проекта «Форивер 151 Мастер Гардероб»" />
   <meta property="og:image" content="https://Djhoc.github.io/mebel-3d/models/foriver-151-master-garderob-850a8c/thumb.png" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="../../css/style.css?v=202612271425" />
+  <link rel="stylesheet" href="../../css/style.css?v=2026122718" />
   <script type="importmap">
     {
       "imports": {
@@ -241,6 +241,7 @@
     <div class="chip-row workshop-only">
       <button class="chip-btn" id="btn-cam-persp" type="button">Перспектива</button>
       <button class="chip-btn active" id="btn-cam-ortho" type="button">Аксонометрия</button>
+      <button class="chip-btn" id="btn-bg-pop" title="Выбрать цвет фона">Фон</button>
     </div>
     <div class="light-slider-row workshop-only" id="fov-slider-row">
       <span>Угол FOV</span>
@@ -280,17 +281,7 @@
     </div>
   </section>
 
-  <!-- Поповер «Фото» (чистый PNG / сохранить как превью) -->
-  <section id="shot-popover" class="dock-popover compact hidden">
-    <div class="pop-title">
-      <span>Скриншот 3D</span>
-      <button id="btn-shot-close" class="panel-close" type="button" title="Закрыть">×</button>
-    </div>
-    <div class="chip-row">
-      <button id="btn-shot-png" class="chip-btn active" type="button">📷 Скачать чистый PNG</button>
-      <button id="btn-shot-thumb" class="chip-btn" type="button" style="display:none">🖼 Сохранить как превью</button>
-    </div>
-  </section>
+
 
   <!-- Панель разреза модели по осям X / Y / Z -->
   <section id="clip-panel" class="clip-panel hidden">
@@ -467,7 +458,7 @@
         <div><b>Правый клик по детали:</b> быстрое меню (Присадка -R, скрыть, изолировать, пометка 💬, ссылка на деталь)</div>
         <div><b>Масштаб:</b> колёсико мыши (или щипок 2 пальцами)</div>
         <div><b>Одной рукой на телефоне:</b> кнопка со стрелками под кубом включает сдвиг <b>одним пальцем</b>, а при замерах линейкой включается <b>круглая лупа ×2.5</b></div>
-        <div><b>Свес:</b> коснитесь края столешницы и фасада. Замер по габаритам для прямоугольных деталей вдоль осей X/Z. Для фигурных и повёрнутых деталей используйте «По точкам».</div>
+
         <div><b>Клик по детали:</b> размеры, материал, «Присадка -R», ссылка на деталь</div>
         <div><b>Двойной клик по дверце/ящику:</b> открыть или закрыть элемент (или кнопка «Открыть» с ползунком %)</div>
         <div><b>Вид:</b> Контуры, Каркас, Прозрачно, Рентген (с текстурами), Перспектива/Аксонометрия, FOV, яркость и цветовая температура</div>
@@ -484,12 +475,12 @@
     <button class="dock-btn" id="btn-view-pop" title="Внешний вид, скрыть фасады, освещение и яркость">Вид</button>
     <button class="dock-btn workshop-only" id="btn-assembly" title="Взрыв-схема, бирки позиций на деталях и сканер QR с бирки">Сборка</button>
     <button class="dock-btn workshop-only" id="btn-clip" title="Разрез модели по осям X, Y, Z">Разрез</button>
-    <button class="dock-btn workshop-only" id="btn-ruler" title="Магнитная линейка, расстояние между деталями и габариты">Линейка</button>
+    <button class="dock-btn workshop-only" id="btn-ruler" title="Замер по точкам и габариты">Линейка</button>
     <div class="dock-sep"></div>
-    <button class="dock-btn" id="btn-bg-pop" title="Выбрать цвет фона">Фон</button>
-    <button class="dock-btn" id="btn-shot" title="Сохранить чистый PNG-скриншот">Фото</button>
+    
+
   </nav>
 
-  <script type="module" src="../../js/viewer.js?v=202612271425"></script>
+  <script type="module" src="../../js/viewer.js?v=2026122718"></script>
 </body>
 </html>

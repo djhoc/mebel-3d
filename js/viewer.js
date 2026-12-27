@@ -13,7 +13,7 @@ import {
   renderEstimatePanel,
   createClientShowroomController,
   initWorkshopExtrasController,
-} from './viewer-estimate-client.js?v=35';
+} from './viewer-estimate-client.js?v=2026122718';
 
 const slug = document.body.dataset.slug;
 const viewerMode = document.body.dataset.mode || 'local';
@@ -149,7 +149,9 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.maxDistance = 20000;
-controls.minDistance = 120;
+controls.minDistance = 40;
+controls.minZoom = 0.12;
+controls.maxZoom = 320;
 
 function updateOrthoFrustumFromDist(dist) {
   const aspect = window.innerWidth / window.innerHeight;
@@ -1507,15 +1509,13 @@ const viewPopoverEl = document.getElementById('view-popover');
 const bgPopoverEl = document.getElementById('bg-popover');
 const animPopoverEl = document.getElementById('anim-popover');
 const assemblyPopoverEl = document.getElementById('assembly-popover');
-const shotPopoverEl = document.getElementById('shot-popover');
 const btnClipDock = document.getElementById('btn-clip');
 const btnViewPopDock = document.getElementById('btn-view-pop');
 const btnBgPopDock = document.getElementById('btn-bg-pop');
 const btnAssemblyDock = document.getElementById('btn-assembly');
-const btnShotDock = document.getElementById('btn-shot');
 
 function closeAllDockPopovers(exceptEl = null) {
-  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl, animPopoverEl, assemblyPopoverEl, shotPopoverEl]) {
+  for (const el of [clipPanelEl, viewPopoverEl, bgPopoverEl, animPopoverEl, assemblyPopoverEl]) {
     if (el && el !== exceptEl) el.classList.add('hidden');
   }
   btnViewPopDock.classList.toggle('active', !viewPopoverEl.classList.contains('hidden'));
@@ -1523,7 +1523,6 @@ function closeAllDockPopovers(exceptEl = null) {
   if (btnAssemblyDock && assemblyPopoverEl) {
     btnAssemblyDock.classList.toggle('active', !assemblyPopoverEl.classList.contains('hidden') || Boolean(assemblyCtrl && assemblyCtrl.isActive()));
   }
-  if (btnShotDock && shotPopoverEl) btnShotDock.classList.toggle('active', !shotPopoverEl.classList.contains('hidden'));
   if (window.__syncClipBtnState) window.__syncClipBtnState();
 }
 
@@ -1862,9 +1861,7 @@ modeBlockBtn.addEventListener('click', () => setSelectMode('block'));
 
 // ===== МАГНИТНАЯ 3D-ЛИНЕЙКА + «МЕЖДУ» + «ГАБАРИТЫ» =====
 let rulerActive = false;
-let rulerTool = 'points'; // points | between | overhang
 let rulerStartPt = null;
-let betweenFirstRec = null;
 let lastSnap = null;
 let shiftPressed = false;
 let orthoLocked = false;
@@ -2013,6 +2010,12 @@ function updateCadDimLabels() {
     if (item.len > 1 && item.len < h * 1.35) {
       h = Math.max(14, Math.min(h, Math.max(item.len * 0.72, dist * 0.02)));
     }
+    const mmPerPixel = (isOrthoCamera ? (camera.top-camera.bottom)/camera.zoom :
+      2*dist*Math.tan(camera.fov*Math.PI/360))/Math.max(1,renderer.domElement.clientHeight);
+    h = THREE.MathUtils.clamp(h,18*mmPerPixel,26*mmPerPixel);
+    for (const child of item.parentGroup.children) {
+      if (child.userData.tipLen) child.scale.setScalar(Math.min(1,10*mmPerPixel/child.userData.tipLen));
+    }
     item.mesh.scale.set(h, h, 1);
 
     // Цифры сидят прямо НА размерной линии, чуть выше неё
@@ -2051,48 +2054,28 @@ const rulerHud = document.createElement('div');
 rulerHud.className = 'ruler-hud hidden';
 rulerHud.innerHTML =
   '<span id="ruler-hud-text">Линейка: угол (зелёный) или ребро (жёлтый)</span>' +
-  '<button id="ruler-points-btn" class="ruler-hud-btn active" type="button">По точкам</button>' +
   '<button id="ruler-ortho-btn" class="ruler-hud-btn" type="button" title="Строго по осям X/Y/Z (Shift)">По осям</button>' +
-  '<button id="ruler-overhang" class="ruler-hud-btn" type="button" title="По наружным плоскостям прямоугольных деталей">Свес</button>' +
-  '<button id="ruler-between-btn" class="ruler-hud-btn" type="button" title="Чистое расстояние между 2 деталями">Зазор</button>' +
   '<button id="ruler-bbox-btn" class="ruler-hud-btn" type="button" title="Общие размеры Ш × В × Г">Габариты</button>' +
   '<button id="ruler-clear-btn" class="ruler-hud-btn" type="button">Очистить</button>';
 document.body.appendChild(rulerHud);
 
 const rulerHudText = document.getElementById('ruler-hud-text');
-const rulerPointsBtn = document.getElementById('ruler-points-btn');
 const rulerOrthoBtn = document.getElementById('ruler-ortho-btn');
-const rulerBetweenBtn = document.getElementById('ruler-between-btn');
 const rulerBBoxBtn = document.getElementById('ruler-bbox-btn');
 
 function updateOrthoBtnUI() {
   rulerOrthoBtn.classList.toggle('active', orthoLocked || shiftPressed);
 }
 
-const overhangBtn = document.getElementById('ruler-overhang');
-overhangBtn.onclick = () => setRulerTool('overhang');
-function setRulerTool(tool) {
-  if (betweenFirstRec) clearSelectionHighlight();
+const clearBtn = document.getElementById('ruler-clear-btn');
+function resetRulerPoint() {
   clearTouchPreview();
-  overhangBtn.classList.toggle('active', tool === 'overhang');
-  rulerOrthoBtn.hidden = tool !== 'points';
-  rulerTool = tool;
   rulerStartPt = null;
-  betweenFirstRec = null;
-  previewLine.visible = false;
-  previewStartDot.visible = false;
-  liveLabelEl.style.display = 'none';
-  snapMarkerEl.style.display = 'none';
-  rulerPointsBtn.classList.toggle('active', tool === 'points');
-  rulerBetweenBtn.classList.toggle('active', tool === 'between');
-  rulerHudText.textContent =
-    tool === 'overhang' ? 'Свес по габаритам · коснитесь края столешницы' : tool === 'between'
-      ? 'Зазор · выберите первую деталь'
-      : 'Ведите по ребру и отпустите · масштаб двумя пальцами';
+  previewStartDot.hidden = true;
+  clearBtn.textContent = 'Очистить';
+  rulerHudText.textContent = navigator.maxTouchPoints ? 'Ведите по ребру и отпустите · масштаб двумя пальцами' : 'Выберите первую точку · Shift для замера по оси';
 }
 
-rulerPointsBtn.addEventListener('click', (e) => { e.stopPropagation(); setRulerTool('points'); });
-rulerBetweenBtn.addEventListener('click', (e) => { e.stopPropagation(); setRulerTool('between'); });
 rulerOrthoBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   orthoLocked = !orthoLocked;
@@ -2108,16 +2091,14 @@ previewLine.renderOrder = 999;
 previewLine.visible = false;
 scene.add(previewLine);
 
-const previewStartDot = new THREE.Mesh(
-  new THREE.SphereGeometry(1, 14, 14),
-  new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false })
-);
-previewStartDot.renderOrder = 1000;
-previewStartDot.visible = false;
-scene.add(previewStartDot);
-
-function dotRadiusForScene() {
-  return Math.max(modelSize.length() * 0.0032, 5);
+const previewStartDot = document.createElement('div');
+previewStartDot.className = 'ruler-origin';
+previewStartDot.hidden = true;
+rulerOverlay.appendChild(previewStartDot);
+function positionOrigin() {
+  const pos = projectToScreen(rulerStartPt);
+  previewStartDot.hidden = !pos;
+  if (pos) previewStartDot.style.transform = 'translate3d('+pos.x+'px,'+pos.y+'px,0)';
 }
 
 function projectToScreen(vec3) {
@@ -2160,6 +2141,9 @@ function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
     geo,
     new THREE.LineBasicMaterial({ color: colorHex, depthTest: false })
   );
+  geo.translate(-tipPoint.x,-tipPoint.y,-tipPoint.z);
+  lines.position.copy(tipPoint);
+  lines.userData.tipLen = headLen;
   lines.renderOrder = renderOrder;
   return lines;
 }
@@ -2264,61 +2248,6 @@ rulerBBoxBtn.addEventListener('click', (e) => {
   rebuildBBoxDims();
 });
 
-// Расстояние «Между» двумя деталями (чистый просвет между их 3D-габаритами)
-// Signed offset between corresponding outer faces, not minimum clearance.
-let overhangHit = null;
-function measureOverhang(top, front) {
-  const a = computeRecordWorldBox(top), b = computeRecordWorldBox(front);
-  if (a.isEmpty() || b.isEmpty()) return;
-  const size = b.getSize(new THREE.Vector3());
-  const axis = size.x < size.z ? 'x' : 'z';
-  if (Math.min(size.x,size.z) >= Math.min(size.y,Math.max(size.x,size.z))*0.5) {
-    rulerHudText.textContent = 'Нужен плоский вертикальный фасад. Повторите замер';
-    return;
-  }
-  if (a.max.y-a.min.y >= Math.min(a.max.x-a.min.x,a.max.z-a.min.z)) {
-    rulerHudText.textContent = 'Выберите горизонтальную столешницу, затем фасад';
-    return;
-  }
-  const side = overhangHit[axis] >= a.getCenter(new THREE.Vector3())[axis] ? 'max' : 'min';
-  const start = a.clampPoint(overhangHit,new THREE.Vector3());
-  start[axis] = a[side][axis];
-  const end = start.clone();
-  end[axis] = b[side][axis];
-  const mm = (start[axis]-end[axis]) * (side === 'max' ? 1 : -1);
-  if (Math.abs(mm) >= 0.5) addFixedMeasurement(start,end);
-  rulerHudText.textContent = Math.abs(mm)<0.5 ? 'Заподлицо · 0 мм' :
-    (mm>0 ? 'Свес столешницы' : 'Выступ фасада')+' · '+Math.round(Math.abs(mm))+' мм · '+axis.toUpperCase();
-}
-
-
-function measureBetweenRecords(recA, recB) {
-  const bA = computeRecordWorldBox(recA);
-  const bB = computeRecordWorldBox(recB);
-  if (bA.isEmpty() || bB.isEmpty()) return;
-
-  // Ищем чистый зазор по каждой из 3 осей
-  const gapAxis = (minA, maxA, minB, maxB) => {
-    if (maxA <= minB) return { gap: minB - maxA, pA: maxA, pB: minB, overlap: false };
-    if (maxB <= minA) return { gap: minA - maxB, pA: minA, pB: maxB, overlap: false };
-    const mid = (Math.max(minA, minB) + Math.min(maxA, maxB)) * 0.5;
-    return { gap: 0, pA: mid, pB: mid, overlap: true };
-  };
-
-  const gx = gapAxis(bA.min.x, bA.max.x, bB.min.x, bB.max.x);
-  const gy = gapAxis(bA.min.y, bA.max.y, bB.min.y, bB.max.y);
-  const gz = gapAxis(bA.min.z, bA.max.z, bB.min.z, bB.max.z);
-
-  const ptA = new THREE.Vector3(gx.pA, gy.pA, gz.pA);
-  const ptB = new THREE.Vector3(gx.pB, gy.pB, gz.pB);
-  const dist = ptA.distanceTo(ptB);
-  if (dist < 0.5) {
-    rulerHudText.textContent = 'Детали соприкасаются (расстояние 0 мм)';
-    return;
-  }
-  addFixedMeasurement(ptA, ptB, 'blue');
-}
-
 function updateLivePreview(endPt) {
   if (!rulerStartPt || !endPt) {
     previewLine.visible = false;
@@ -2346,17 +2275,16 @@ function updateLivePreview(endPt) {
 }
 
 function updateRulerLabelsPositions() {
-  if (rulerActive && rulerTool === 'points' && rulerStartPt && lastSnap) {
+  if (rulerActive && rulerStartPt && lastSnap) {
     updateLivePreview(applyOrthoIfShift(lastSnap.point));
   }
 }
 
 function clearRuler() {
-  const hadMeasurements = rulerMeasurements.length > 0 || !!rulerStartPt || !!betweenFirstRec;
+  const hadMeasurements = rulerMeasurements.length > 0 || !!rulerStartPt;
   rulerStartPt = null;
-  betweenFirstRec = null;
   previewLine.visible = false;
-  previewStartDot.visible = false;
+  previewStartDot.hidden = true;
   liveLabelEl.style.display = 'none';
   for (const m of rulerMeasurements) {
     disposeCadDimLabelsInGroup(m.group);
@@ -2369,12 +2297,13 @@ function clearRuler() {
     rulerBBoxBtn.classList.remove('active');
     clearBBoxDims();
   }
-  if (rulerActive) setRulerTool(rulerTool);
+  if (rulerActive) resetRulerPoint();
 }
 
-document.getElementById('ruler-clear-btn').addEventListener('click', (e) => {
+clearBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  clearRuler();
+  if (rulerStartPt) resetRulerPoint();
+  else clearRuler();
 });
 
 function addFixedMeasurement(a, b, themeKey = 'teal') {
@@ -2626,7 +2555,7 @@ surface.addEventListener('pointerdown', e => {
     camAnim = null;
     touchStart = p;
     downPos = {x:p.x,y:p.y};
-    if (rulerActive && rulerTool === 'points') showPointPreview(e);
+    if (rulerActive) showPointPreview(e);
   } else {
     multiTouch = true;
     downPos = null;
@@ -2650,7 +2579,7 @@ surface.addEventListener('pointermove', e => {
     let scale;
     if (isOrthoCamera) {
       const old = camera.zoom;
-      camera.zoom = THREE.MathUtils.clamp(old*ratio,0.12,80);
+      camera.zoom = THREE.MathUtils.clamp(old*ratio,controls.minZoom,controls.maxZoom);
       camera.updateProjectionMatrix();
       scale = camera.zoom/old;
     } else {
@@ -2695,7 +2624,7 @@ for (const name of ['pointerup','pointercancel','lostpointercapture']) surface.a
 
 renderer.domElement.addEventListener('pointermove', showPointPreview);
 function showPointPreview(e) {
-  if (!rulerActive || rulerTool !== 'points') {
+  if (!rulerActive) {
     snapMarkerEl.style.display = 'none';
     touchLoupe.hide();
     return;
@@ -2723,7 +2652,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     return;
   }
   downPos = { x: e.clientX, y: e.clientY };
-  if (rulerActive && rulerTool === 'points' && e.pointerType === 'touch') {
+  if (rulerActive && e.pointerType === 'touch') {
     const snap = findMagneticSnap(e.clientX, e.clientY, e.pointerType === 'touch');
     touchLoupe.show(e.clientX, e.clientY, snap);
   }
@@ -2751,7 +2680,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downPos) return;
   const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
   downPos = null;
-  const aiming = rulerActive && rulerTool === 'points';
+  const aiming = rulerActive;
   if (aiming && e.pointerType === 'touch') clearTouchPreview();
   if (moved > 6 && !aiming) return;
 
@@ -2765,42 +2694,25 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   }
 
   if (rulerActive) {
-    if (rulerTool !== 'points') {
-      const hits = raycastVisibleMeshes(e.clientX, e.clientY);
-      if (!hits.length) return;
-      const rec = hits[0].object.userData.nodeRecord;
-      if (!rec) return;
-      if (!betweenFirstRec) {
-        overhangHit = hits[0].point.clone();
-        betweenFirstRec = rec;
-        applySelectionHighlight(rec);
-        rulerHudText.textContent = rulerTool === 'overhang' ? 'Теперь коснитесь фасада' : `1-я: «${rec.name}» • Кликните по 2-й детали`;
-      } else {
-        if (rec === betweenFirstRec) { rulerHudText.textContent = 'Выберите другую деталь'; return; }
-        if (rulerTool === 'overhang') measureOverhang(betweenFirstRec, rec);
-        else measureBetweenRecords(betweenFirstRec, rec);
-        betweenFirstRec = null;
-        clearSelectionHighlight();
-      }
-      return;
-    }
-
     const snap = findMagneticSnap(e.clientX, e.clientY, e.pointerType === 'touch');
     if (!snap) return;
     const pt = applyOrthoIfShift(snap.point);
     const kindNames = { vertex: 'угол', mid: 'середина', edge: 'ребро', face: 'грань' };
     if (!rulerStartPt) {
       rulerStartPt = pt.clone();
-      const r = dotRadiusForScene();
-      previewStartDot.scale.set(r, r, r);
-      previewStartDot.position.copy(rulerStartPt);
-      previewStartDot.visible = true;
+      positionOrigin();
+      clearBtn.textContent = 'Отменить';
       rulerHudText.textContent = `Точка 1 (${kindNames[snap.kind]}) • Выберите 2-ю точку`;
     } else {
+      if (rulerStartPt.distanceTo(pt) < 0.5) {
+        rulerHudText.textContent = 'Точки совпали · выберите другую точку';
+        return;
+      }
+      clearBtn.textContent = 'Очистить';
       addFixedMeasurement(rulerStartPt, pt);
       rulerStartPt = null;
       previewLine.visible = false;
-      previewStartDot.visible = false;
+      previewStartDot.hidden = true;
       liveLabelEl.style.display = 'none';
     }
     return;
@@ -2840,8 +2752,8 @@ window.addEventListener('keydown', (e) => {
     const helpBg = document.getElementById('help-modal-bg');
     if (!helpBg.classList.contains('hidden')) { helpBg.classList.add('hidden'); return; }
     if (rulerActive) {
-      if (rulerStartPt || betweenFirstRec) {
-        setRulerTool(rulerTool);
+      if (rulerStartPt) {
+        resetRulerPoint();
       } else {
         btnRuler.click();
       }
@@ -3321,7 +3233,7 @@ let zoomHoldDir = 0; // -1 приблизить, +1 отдалить, 0 стоп
 function stepCameraZoom(factor) {
   camAnim = null;
   if (isOrthoCamera) {
-    orthoCamera.zoom = Math.max(0.12, Math.min(80, orthoCamera.zoom / factor));
+    orthoCamera.zoom = THREE.MathUtils.clamp(orthoCamera.zoom / factor, controls.minZoom, controls.maxZoom);
     orthoCamera.updateProjectionMatrix();
     controls.update();
     return;
@@ -3684,66 +3596,19 @@ btnRuler.addEventListener('click', () => {
   btnRuler.classList.toggle('active', rulerActive);
   rulerHud.classList.toggle('hidden', !rulerActive);
   clearTouchPreview();
-  if (betweenFirstRec) clearSelectionHighlight();
   if (rulerActive) {
     camAnim = null;
     statusBanner.classList.add('hidden');
     closeAllDockPopovers(null);
-    setRulerTool(rulerTool);
+    resetRulerPoint();
   } else {
     snapMarkerEl.style.display = 'none';
     rulerStartPt = null;
-    betweenFirstRec = null;
     previewLine.visible = false;
-    previewStartDot.visible = false;
+    previewStartDot.hidden = true;
     liveLabelEl.style.display = 'none';
   }
 });
-
-// Скриншот (чистый PNG + в локальном режиме — сохранить как превью в админку)
-function downloadCleanPng() {
-  renderer.render(scene, camera);
-  const a = document.createElement('a');
-  a.download = `${slug}.png`;
-  a.href = renderer.domElement.toDataURL('image/png');
-  a.click();
-  showBanner('Чистый PNG-скриншот сохранён', 1800);
-}
-
-btnShotDock.addEventListener('click', () => {
-  if (viewerMode === 'local' && shotPopoverEl) {
-    const willOpen = shotPopoverEl.classList.contains('hidden');
-    closeAllDockPopovers(willOpen ? shotPopoverEl : null);
-    shotPopoverEl.classList.toggle('hidden', !willOpen);
-    btnShotDock.classList.toggle('active', willOpen);
-  } else {
-    downloadCleanPng();
-  }
-});
-document.getElementById('btn-shot-close')?.addEventListener('click', () => closeAllDockPopovers(null));
-document.getElementById('btn-shot-png')?.addEventListener('click', () => {
-  closeAllDockPopovers(null);
-  downloadCleanPng();
-});
-const btnShotThumb = document.getElementById('btn-shot-thumb');
-if (btnShotThumb && viewerMode === 'local') {
-  btnShotThumb.style.display = 'inline-flex';
-  btnShotThumb.addEventListener('click', async () => {
-    closeAllDockPopovers(null);
-    renderer.render(scene, camera);
-    renderer.domElement.toBlob(async (blob) => {
-      if (!blob) return;
-      try {
-        const res = await fetch(`/api/models/${encodeURIComponent(slug)}/thumb`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'image/png' },
-          body: blob,
-        });
-        if (res.ok) showBanner('Мини-превью модели обновлено в админке!', 2200);
-      } catch {}
-    }, 'image/png');
-  });
-}
 
 // Панель «Состав»
 const sidePanel = document.getElementById('side-panel');
@@ -4009,6 +3874,7 @@ function animate() {
   renderer.render(scene, camera);
   if (viewCubeRender) viewCubeRender();
   if (rulerActive && rulerStartPt) {
+    positionOrigin();
     updateRulerLabelsPositions();
   }
 }

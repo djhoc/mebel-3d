@@ -2341,3 +2341,22 @@ body.client-mode .ctx-menu {
   }
   .docs-item { min-width: 180px; }
 }
+
+@media (max-width: 1024px), (pointer: coarse) {
+  .ruler-hud { gap: 4px; padding: 6px; white-space: normal; box-sizing: border-box; }
+  #ruler-hud-text { flex: 1 0 100%; text-align: center; line-height: 1.3; overflow-wrap: anywhere; }
+  .ruler-hud-btn { min-height: 38px; padding: 4px 8px; font-size: 12px; }
+  .ruler-hud-btn[hidden] { display: none; }
+}
+
+@media (max-width: 1024px), (pointer: coarse) {
+  .ruler-hud { top:auto; bottom:calc(68px + env(safe-area-inset-bottom)); width:min(610px, calc(100vw - 20px)); }
+  .ruler-hud-btn { flex: 1 1 auto; min-height:40px; }
+}
+@media (max-width: 510px) and (min-height: 501px) {
+  .ruler-hud-btn { flex: 1 0 29%; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .ruler-hud { bottom:58px; gap:2px; padding:4px; }
+  .ruler-hud-btn { min-height:32px; padding:3px 6px; }
+}

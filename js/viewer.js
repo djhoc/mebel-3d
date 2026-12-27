@@ -142,8 +142,8 @@ const orthoCamera = new THREE.OrthographicCamera(
 );
 orthoCamera.position.copy(perspCamera.position);
 
-let camera = perspCamera;
-let isOrthoCamera = false;
+let camera = orthoCamera;
+let isOrthoCamera = true;
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -164,7 +164,7 @@ function updateOrthoFrustumFromDist(dist) {
 
 function setCameraProjection(mode) {
   const wantOrtho = mode === 'ortho';
-  if (wantOrtho === isOrthoCamera) return;
+  if (wantOrtho === isOrthoCamera) { syncProjectionUI(); return; }
   const dist = Math.max(120, camera.position.distanceTo(controls.target));
   const pos = camera.position.clone();
   const up = camera.up.clone();
@@ -190,6 +190,10 @@ function setCameraProjection(mode) {
   controls.target.copy(tgt);
   controls.update();
 
+  syncProjectionUI();
+}
+
+function syncProjectionUI() {
   document.getElementById('btn-cam-persp')?.classList.toggle('active', !isOrthoCamera);
   document.getElementById('btn-cam-ortho')?.classList.toggle('active', isOrthoCamera);
   const fovRow = document.getElementById('fov-slider-row');
@@ -1050,9 +1054,19 @@ function centerModelAndShadow() {
 
 let camAnim = null;
 
-function getFitDistanceForBox(box) {
+function getFitDistanceForBox(box, direction) {
   const sz = new THREE.Vector3();
   box.getSize(sz);
+  if (isOrthoCamera) {
+    const dir = (direction || camera.position.clone().sub(controls.target)).clone().normalize();
+    const right = new THREE.Vector3().crossVectors(camera.up, dir);
+    if (right.lengthSq()<1e-10) right.set(1,0,0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(dir,right);
+    const span = v => Math.abs(v.x)*sz.x+Math.abs(v.y)*sz.y+Math.abs(v.z)*sz.z;
+    const visible = Math.max(span(right)/(window.innerWidth/window.innerHeight),span(up),180);
+    return visible*0.64 / Math.tan(perspCamera.fov*Math.PI/360);
+  }
   const maxDim = Math.max(sz.x, sz.y, sz.z, 180);
   const fovRad = (perspCamera.fov * Math.PI) / 180;
   return (maxDim / (2 * Math.tan(fovRad / 2))) * 1.42;
@@ -1063,7 +1077,7 @@ function animateCameraToTarget(targetCenter, dirVec, dist, instant = false) {
   if (dir.lengthSq() < 1e-6) dir.set(0.62, 0.36, 0.85);
   dir.normalize();
   if (Math.abs(dir.x) < 1e-4 && Math.abs(dir.z) < 1e-4) {
-    dir.z = dir.y > 0 ? 0.002 : -0.002;
+    dir.z = dir.y > 0 ? 1e-6 : -1e-6;
     dir.normalize();
   }
   const endPos = targetCenter.clone().addScaledVector(dir, dist);
@@ -1088,7 +1102,34 @@ function animateCameraToTarget(targetCenter, dirVec, dist, instant = false) {
 }
 
 function animateCameraToDirection(dirVec, instant = false) {
-  animateCameraToTarget(modelCenter, dirVec, getFitDistanceForBox(modelBox), instant);
+  const d = dirVec.clone().normalize();
+  const flat = Math.max(Math.abs(d.x),Math.abs(d.y),Math.abs(d.z)) > 0.99999;
+  if (flat) setCameraProjection('ortho');
+  setPanMode(flat && navigator.maxTouchPoints > 0);
+  animateCameraToTarget(modelCenter, dirVec, getFitDistanceForBox(modelBox, dirVec), instant);
+}
+
+// Rotate around the current focus. Only Home fits the entire model.
+function turnCube(direction) {
+  const offset = camera.position.clone().sub(controls.target);
+  const target = controls.target.clone();
+  const from = new THREE.Spherical().setFromVector3(offset);
+  const to = new THREE.Spherical().setFromVector3(direction.clone().normalize()).makeSafe();
+  const pole = Math.hypot(direction.x, direction.z) < 1e-8;
+  const flat = pole || (direction.y === 0 && direction.x * direction.z === 0);
+  setPanMode(flat && navigator.maxTouchPoints > 0);
+  // Flush pending orbit inertia without letting it alter the pivot.
+  const damping = controls.enableDamping;
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = damping;
+  controls.target.copy(target);
+  camera.position.copy(target).add(offset);
+  controls.update();
+  const delta = to.theta - from.theta;
+  const arc = Math.atan2(Math.sin(delta),Math.cos(delta));
+  const endPos = target.clone().add(new THREE.Vector3().setFromSphericalCoords(from.radius,to.phi,to.theta));
+  camAnim = { from, to, arc, endPos, endTarget: target, duration: 0.28, elapsed: 0 };
 }
 
 function focusCameraOnRecord(rec) {
@@ -1108,6 +1149,13 @@ function updateCameraAnim(dt) {
   camAnim.elapsed += dt;
   const raw = Math.min(1, camAnim.elapsed / camAnim.duration);
   const t = 1 - Math.pow(1 - raw, 3);
+  if (camAnim.from) {
+    const {from,to,arc,endTarget} = camAnim;
+    camera.position.setFromSphericalCoords(from.radius,
+      THREE.MathUtils.lerp(from.phi,to.phi,t),from.theta + arc*t).add(endTarget);
+    if (raw >= 1) camAnim = null;
+    return;
+  }
   camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, t);
   controls.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, t);
   if (raw >= 1) camAnim = null;
@@ -1117,7 +1165,7 @@ controls.addEventListener('start', () => { camAnim = null; });
 
 function setCameraView(mode, instant = false) {
   if (mode === 'front') animateCameraToDirection(new THREE.Vector3(0, 0, 1), instant);
-  else if (mode === 'top') animateCameraToDirection(new THREE.Vector3(0, 1, 0.002), instant);
+  else if (mode === 'top') animateCameraToDirection(new THREE.Vector3(0, 1, 0), instant);
   else animateCameraToDirection(new THREE.Vector3(0.62, 0.36, 0.85), instant);
 }
 
@@ -1222,6 +1270,7 @@ function initViewCube() {
     if (dragStart) {
       if (Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 5) draggingCube = true;
       if (draggingCube) {
+        if (panMode) setPanMode(false);
         camAnim = null;
         const dx = e.clientX - prevDrag.x, dy = e.clientY - prevDrag.y;
         prevDrag = { x: e.clientX, y: e.clientY };
@@ -1257,7 +1306,7 @@ function initViewCube() {
     dragStart = null; draggingCube = false; prevDrag = null;
     if (!wasDrag) {
       const pick = pickCubeTarget(e.clientX, e.clientY);
-      if (pick) animateCameraToDirection(pick.dir, false);
+      if (pick) turnCube(pick.dir);
     }
   });
   canvas.addEventListener('pointerleave', () => {
@@ -1813,7 +1862,7 @@ modeBlockBtn.addEventListener('click', () => setSelectMode('block'));
 
 // ===== МАГНИТНАЯ 3D-ЛИНЕЙКА + «МЕЖДУ» + «ГАБАРИТЫ» =====
 let rulerActive = false;
-let rulerTool = 'points'; // 'points' | 'between'
+let rulerTool = 'points'; // points | between | overhang
 let rulerStartPt = null;
 let betweenFirstRec = null;
 let lastSnap = null;
@@ -2004,7 +2053,8 @@ rulerHud.innerHTML =
   '<span id="ruler-hud-text">Линейка: угол (зелёный) или ребро (жёлтый)</span>' +
   '<button id="ruler-points-btn" class="ruler-hud-btn active" type="button">По точкам</button>' +
   '<button id="ruler-ortho-btn" class="ruler-hud-btn" type="button" title="Строго по осям X/Y/Z (Shift)">По осям</button>' +
-  '<button id="ruler-between-btn" class="ruler-hud-btn" type="button" title="Чистое расстояние между 2 деталями">Между</button>' +
+  '<button id="ruler-overhang" class="ruler-hud-btn" type="button" title="По наружным плоскостям прямоугольных деталей">Свес</button>' +
+  '<button id="ruler-between-btn" class="ruler-hud-btn" type="button" title="Чистое расстояние между 2 деталями">Зазор</button>' +
   '<button id="ruler-bbox-btn" class="ruler-hud-btn" type="button" title="Общие размеры Ш × В × Г">Габариты</button>' +
   '<button id="ruler-clear-btn" class="ruler-hud-btn" type="button">Очистить</button>';
 document.body.appendChild(rulerHud);
@@ -2019,7 +2069,13 @@ function updateOrthoBtnUI() {
   rulerOrthoBtn.classList.toggle('active', orthoLocked || shiftPressed);
 }
 
+const overhangBtn = document.getElementById('ruler-overhang');
+overhangBtn.onclick = () => setRulerTool('overhang');
 function setRulerTool(tool) {
+  if (betweenFirstRec) clearSelectionHighlight();
+  clearTouchPreview();
+  overhangBtn.classList.toggle('active', tool === 'overhang');
+  rulerOrthoBtn.hidden = tool !== 'points';
   rulerTool = tool;
   rulerStartPt = null;
   betweenFirstRec = null;
@@ -2030,9 +2086,9 @@ function setRulerTool(tool) {
   rulerPointsBtn.classList.toggle('active', tool === 'points');
   rulerBetweenBtn.classList.toggle('active', tool === 'between');
   rulerHudText.textContent =
-    tool === 'between'
-      ? 'Между: кликните по 1-й детали (или грани)'
-      : 'По точкам: наведите на угол (зелёный) или ребро (жёлтый)';
+    tool === 'overhang' ? 'Свес по габаритам · коснитесь края столешницы' : tool === 'between'
+      ? 'Зазор · выберите первую деталь'
+      : 'Ведите по ребру и отпустите · масштаб двумя пальцами';
 }
 
 rulerPointsBtn.addEventListener('click', (e) => { e.stopPropagation(); setRulerTool('points'); });
@@ -2209,6 +2265,33 @@ rulerBBoxBtn.addEventListener('click', (e) => {
 });
 
 // Расстояние «Между» двумя деталями (чистый просвет между их 3D-габаритами)
+// Signed offset between corresponding outer faces, not minimum clearance.
+let overhangHit = null;
+function measureOverhang(top, front) {
+  const a = computeRecordWorldBox(top), b = computeRecordWorldBox(front);
+  if (a.isEmpty() || b.isEmpty()) return;
+  const size = b.getSize(new THREE.Vector3());
+  const axis = size.x < size.z ? 'x' : 'z';
+  if (Math.min(size.x,size.z) >= Math.min(size.y,Math.max(size.x,size.z))*0.5) {
+    rulerHudText.textContent = 'Нужен плоский вертикальный фасад. Повторите замер';
+    return;
+  }
+  if (a.max.y-a.min.y >= Math.min(a.max.x-a.min.x,a.max.z-a.min.z)) {
+    rulerHudText.textContent = 'Выберите горизонтальную столешницу, затем фасад';
+    return;
+  }
+  const side = overhangHit[axis] >= a.getCenter(new THREE.Vector3())[axis] ? 'max' : 'min';
+  const start = a.clampPoint(overhangHit,new THREE.Vector3());
+  start[axis] = a[side][axis];
+  const end = start.clone();
+  end[axis] = b[side][axis];
+  const mm = (start[axis]-end[axis]) * (side === 'max' ? 1 : -1);
+  if (Math.abs(mm) >= 0.5) addFixedMeasurement(start,end);
+  rulerHudText.textContent = Math.abs(mm)<0.5 ? 'Заподлицо · 0 мм' :
+    (mm>0 ? 'Свес столешницы' : 'Выступ фасада')+' · '+Math.round(Math.abs(mm))+' мм · '+axis.toUpperCase();
+}
+
+
 function measureBetweenRecords(recA, recB) {
   const bA = computeRecordWorldBox(recA);
   const bB = computeRecordWorldBox(recB);
@@ -2326,7 +2409,7 @@ function applyOrthoIfShift(pt) {
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 const _snapA = new THREE.Vector3(), _snapB = new THREE.Vector3(), _snapMid = new THREE.Vector3();
-const _snapSeg = new THREE.Line3(), _snapClosest = new THREE.Vector3();
+const _snapClosest = new THREE.Vector3();
 
 function raycastVisibleMeshes(clientX, clientY) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -2337,9 +2420,17 @@ function raycastVisibleMeshes(clientX, clientY) {
   return raycaster.intersectObjects(visibleMeshes, false).filter((h) => !isPointClippedOut(h.point));
 }
 
-function findMagneticSnap(clientX, clientY) {
+function findMagneticSnap(clientX, clientY, touchAiming = false) {
   const hits = raycastVisibleMeshes(clientX, clientY);
+  const aimRay = raycaster.ray.clone();
   const topHit = hits[0] || null;
+  // A fingertip just outside a silhouette should still catch its edge.
+  if (!topHit && (fingers.size === 1 || touchAiming)) {
+    for (const [dx,dy] of [[-8,0],[8,0],[0,-8],[0,8]]) {
+      const near = raycastVisibleMeshes(clientX+dx, clientY+dy)[0];
+      if (near) { hits.push(near); break; }
+    }
+  }
   let bestVertex = null, bestVertexDist = 18;
   let bestMid = null, bestMidDist = 13;
   let bestEdge = null, bestEdgeDist = 11;
@@ -2354,7 +2445,7 @@ function findMagneticSnap(clientX, clientY) {
       const scr = projectToScreen(pt);
       if (!scr) continue;
       const d = Math.hypot(scr.x - clientX, scr.y - clientY);
-      if (d < bestVertexDist) { bestVertexDist = d; bestVertex = { point: pt.clone(), kind: 'vertex', screenX: scr.x, screenY: scr.y }; }
+      if (d < bestVertexDist - 0.01 || (bestVertex && Math.abs(d-bestVertexDist)<0.01 && pt.clone().sub(bestVertex.point).dot(aimRay.direction)<0)) { bestVertexDist = d; bestVertex = { point: pt.clone(), kind: 'vertex', screenX: scr.x, screenY: scr.y }; }
     }
 
     _snapMid.addVectors(_snapA, _snapB).multiplyScalar(0.5);
@@ -2366,9 +2457,15 @@ function findMagneticSnap(clientX, clientY) {
       }
     }
 
-    if (topHit) {
-      _snapSeg.set(_snapA, _snapB);
-      _snapSeg.closestPointToPoint(topHit.point, true, _snapClosest);
+    if (hits.length) {
+      // In an axial view an edge can point straight at the camera.
+      // Prefer the visible endpoint instead of the centre of that edge.
+      const along = _snapClosest.subVectors(_snapA, _snapB);
+      if (Math.abs(along.normalize().dot(aimRay.direction)) > 0.99999999) {
+        _snapClosest.copy(along.dot(aimRay.direction) < 0 ? _snapA : _snapB);
+      } else {
+        aimRay.distanceSqToSegment(_snapA, _snapB, undefined, _snapClosest);
+      }
       if (!isPointClippedOut(_snapClosest)) {
         const scrE = projectToScreen(_snapClosest);
         if (scrE) {
@@ -2380,7 +2477,10 @@ function findMagneticSnap(clientX, clientY) {
   };
 
   const candidateMeshes = new Set();
-  for (let i = 0; i < Math.min(hits.length, 3); i++) candidateMeshes.add(hits[i].object);
+  if (hits.length) {
+    candidateMeshes.add(hits[0].object);
+    raycaster.ray.copy(aimRay);
+  }
   const pA = new THREE.Vector3(), pB = new THREE.Vector3();
   for (const mesh of candidateMeshes) {
     const eGeo = mesh.userData.edgesGeo;
@@ -2403,6 +2503,9 @@ function findMagneticSnap(clientX, clientY) {
     }
   }
 
+  if (bestVertex && bestVertexDist <= 7) return bestVertex;
+  if (bestMid && bestMidDist <= 6) return bestMid;
+  if (bestEdge && bestEdgeDist < bestVertexDist && bestEdgeDist < bestMidDist) return bestEdge;
   if (bestVertex) return bestVertex;
   if (bestMid) return bestMid;
   if (bestEdge) return bestEdge;
@@ -2454,6 +2557,7 @@ if (ctxMenuEl) {
 renderer.domElement.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (clientShowroomCtrl && clientShowroomCtrl.isClientMode) return;
+  if (rulerActive && (fingers.size || e.pointerType === 'touch')) return;
   if (rmbDownPos && Math.hypot(e.clientX - rmbDownPos.x, e.clientY - rmbDownPos.y) > 6) return;
   const hits = raycastVisibleMeshes(e.clientX, e.clientY);
   if (!hits.length) { hideCtxMenu(); return; }
@@ -2475,18 +2579,133 @@ renderer.domElement.addEventListener('contextmenu', (e) => {
   ctxMenuEl.classList.remove('hidden');
 });
 
-renderer.domElement.addEventListener('pointermove', (e) => {
+// Touch owns the entire sequence, including the last finger after a pinch.
+const fingers = new Map();
+let multiTouch = false, touchStart = null, pinch = null;
+const surface = renderer.domElement;
+function pinchState() {
+  const [a,b] = fingers.values();
+  return { center: a.clone().lerp(b, 0.5), span: Math.max(12, a.distanceTo(b)) };
+}
+function translateView(delta) {
+  const height = isOrthoCamera ? (camera.top-camera.bottom)/camera.zoom :
+    2 * camera.position.distanceTo(controls.target) * Math.tan(camera.fov*Math.PI/360);
+  const shift = new THREE.Vector3(-delta.x, delta.y, 0)
+    .multiplyScalar(height/surface.clientHeight).applyQuaternion(camera.quaternion);
+  camera.position.add(shift);
+  controls.target.add(shift);
+}
+function clearTouchPreview() {
+  touchLoupe.hide();
+  lastSnap = null;
+  snapMarkerEl.style.display = 'none';
+  liveLabelEl.style.display = 'none';
+  previewLine.visible = false;
+}
+surface.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch') {
+    if (rulerActive && e.button === 0) {
+      e.stopImmediatePropagation();
+      downPos = { x: e.clientX, y: e.clientY };
+      surface.setPointerCapture(e.pointerId);
+    }
+    return;
+  }
+  e.stopImmediatePropagation();
+  surface.setPointerCapture(e.pointerId);
+  hideCtxMenu();
+  const p = new THREE.Vector2(e.clientX,e.clientY);
+  fingers.set(e.pointerId,p);
+  if (fingers.size === 1) {
+    multiTouch = false;
+    if (camAnim && panMode) {
+      camera.position.copy(camAnim.endPos);
+      controls.target.copy(camAnim.endTarget);
+      controls.update();
+    }
+    camAnim = null;
+    touchStart = p;
+    downPos = {x:p.x,y:p.y};
+    if (rulerActive && rulerTool === 'points') showPointPreview(e);
+  } else {
+    multiTouch = true;
+    downPos = null;
+    clearTouchPreview();
+    pinch = pinchState();
+  }
+}, true);
+surface.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'touch') return;
+  const prev = fingers.get(e.pointerId);
+  if (!prev) { e.stopImmediatePropagation(); return; }
+  const p = new THREE.Vector2(e.clientX,e.clientY);
+  fingers.set(e.pointerId,p);
+  if (multiTouch) {
+    e.stopImmediatePropagation();
+    if (fingers.size !== 2) return;
+    const next = pinchState();
+    const rect = surface.getBoundingClientRect();
+    const center = new THREE.Vector2(rect.left+rect.width/2,rect.top+rect.height/2);
+    const ratio = next.span/pinch.span;
+    let scale;
+    if (isOrthoCamera) {
+      const old = camera.zoom;
+      camera.zoom = THREE.MathUtils.clamp(old*ratio,0.12,80);
+      camera.updateProjectionMatrix();
+      scale = camera.zoom/old;
+    } else {
+      const offset = camera.position.clone().sub(controls.target);
+      const dist = offset.length();
+      const d = THREE.MathUtils.clamp(dist/ratio,controls.minDistance,controls.maxDistance);
+      camera.position.copy(controls.target).add(offset.setLength(d));
+      scale = dist/d;
+    }
+    // Keep the point under the pinch centre stationary while zooming.
+    translateView(next.center.clone().sub(center).addScaledVector(pinch.center.clone().sub(center),-scale));
+    pinch = next;
+    controls.update();
+    return;
+  }
+  if (rulerActive) return;
+  if (downPos && p.distanceTo(touchStart)<7) return;
+  const delta = p.clone().sub(downPos ? touchStart : prev);
+  downPos = null;
+  if (panMode) translateView(delta);
+  else {
+    const s = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    const k = 2*Math.PI/surface.clientHeight;
+    s.theta -= delta.x*k;
+    s.phi = THREE.MathUtils.clamp(s.phi-delta.y*k,0.000001,Math.PI-0.000001);
+    camera.position.setFromSpherical(s).add(controls.target);
+  }
+  controls.update();
+},true);
+function endTouch(e) {
+  if (!fingers.delete(e.pointerId)) return;
+  if (fingers.size === 2) pinch = pinchState();
+  if (multiTouch || e.type !== 'pointerup') {
+    downPos = null;
+    clearTouchPreview();
+    e.stopImmediatePropagation();
+  }
+}
+for (const name of ['pointerup','pointercancel','lostpointercapture']) surface.addEventListener(name,endTouch,true);
+
+
+
+renderer.domElement.addEventListener('pointermove', showPointPreview);
+function showPointPreview(e) {
   if (!rulerActive || rulerTool !== 'points') {
     snapMarkerEl.style.display = 'none';
     touchLoupe.hide();
     return;
   }
-  const snap = findMagneticSnap(e.clientX, e.clientY);
+  const snap = findMagneticSnap(e.clientX, e.clientY, e.pointerType === 'touch');
   lastSnap = snap;
   if (e.pointerType === 'touch') {
     touchLoupe.show(e.clientX, e.clientY, snap);
   }
-  if (!snap) { snapMarkerEl.style.display = 'none'; return; }
+  if (!snap) { snapMarkerEl.style.display = 'none'; previewLine.visible = false; liveLabelEl.style.display = 'none'; return; }
   const pt = applyOrthoIfShift(snap.point);
   const scr = pt === snap.point ? { x: snap.screenX, y: snap.screenY } : projectToScreen(pt);
   if (scr) {
@@ -2496,7 +2715,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     snapMarkerEl.style.display = 'block';
   }
   if (rulerStartPt) updateLivePreview(pt);
-});
+}
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.button === 2) {
@@ -2505,7 +2724,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
   downPos = { x: e.clientX, y: e.clientY };
   if (rulerActive && rulerTool === 'points' && e.pointerType === 'touch') {
-    const snap = findMagneticSnap(e.clientX, e.clientY);
+    const snap = findMagneticSnap(e.clientX, e.clientY, e.pointerType === 'touch');
     touchLoupe.show(e.clientX, e.clientY, snap);
   }
 });
@@ -2532,7 +2751,9 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downPos) return;
   const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
   downPos = null;
-  if (moved > 6) return;
+  const aiming = rulerActive && rulerTool === 'points';
+  if (aiming && e.pointerType === 'touch') clearTouchPreview();
+  if (moved > 6 && !aiming) return;
 
   // Режим постановки комментария 💬 кликом по модели
   if (commentsCtrl && commentsCtrl.isPlacing()) {
@@ -2544,24 +2765,27 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   }
 
   if (rulerActive) {
-    if (rulerTool === 'between') {
+    if (rulerTool !== 'points') {
       const hits = raycastVisibleMeshes(e.clientX, e.clientY);
       if (!hits.length) return;
       const rec = hits[0].object.userData.nodeRecord;
       if (!rec) return;
       if (!betweenFirstRec) {
+        overhangHit = hits[0].point.clone();
         betweenFirstRec = rec;
         applySelectionHighlight(rec);
-        rulerHudText.textContent = `1-я: «${rec.name}» • Кликните по 2-й детали`;
+        rulerHudText.textContent = rulerTool === 'overhang' ? 'Теперь коснитесь фасада' : `1-я: «${rec.name}» • Кликните по 2-й детали`;
       } else {
-        measureBetweenRecords(betweenFirstRec, rec);
+        if (rec === betweenFirstRec) { rulerHudText.textContent = 'Выберите другую деталь'; return; }
+        if (rulerTool === 'overhang') measureOverhang(betweenFirstRec, rec);
+        else measureBetweenRecords(betweenFirstRec, rec);
         betweenFirstRec = null;
         clearSelectionHighlight();
       }
       return;
     }
 
-    const snap = findMagneticSnap(e.clientX, e.clientY);
+    const snap = findMagneticSnap(e.clientX, e.clientY, e.pointerType === 'touch');
     if (!snap) return;
     const pt = applyOrthoIfShift(snap.point);
     const kindNames = { vertex: 'угол', mid: 'середина', edge: 'ребро', face: 'грань' };
@@ -3066,7 +3290,7 @@ document.getElementById('tree-search').addEventListener('input', (e) => {
 });
 
 // ===== КНОПКИ «ВИД», «ФОН», «СПРАВКА», «ЛИНЕЙКА», «СОСТАВ», «РУКА / ЗУМ» =====
-document.getElementById('btn-fit').addEventListener('click', () => setCameraView('iso'));
+document.getElementById('btn-fit').addEventListener('click', () => { setCameraProjection('ortho'); setCameraView('iso'); });
 
 // Режим перемещения одним пальцем (Рука) + плавный зум кнопками +/-
 let panMode = false;
@@ -3097,7 +3321,7 @@ let zoomHoldDir = 0; // -1 приблизить, +1 отдалить, 0 стоп
 function stepCameraZoom(factor) {
   camAnim = null;
   if (isOrthoCamera) {
-    orthoCamera.zoom = Math.max(0.18, Math.min(14, orthoCamera.zoom / factor));
+    orthoCamera.zoom = Math.max(0.12, Math.min(80, orthoCamera.zoom / factor));
     orthoCamera.updateProjectionMatrix();
     controls.update();
     return;
@@ -3459,7 +3683,10 @@ btnRuler.addEventListener('click', () => {
   rulerActive = !rulerActive;
   btnRuler.classList.toggle('active', rulerActive);
   rulerHud.classList.toggle('hidden', !rulerActive);
+  clearTouchPreview();
+  if (betweenFirstRec) clearSelectionHighlight();
   if (rulerActive) {
+    camAnim = null;
     statusBanner.classList.add('hidden');
     closeAllDockPopovers(null);
     setRulerTool(rulerTool);
@@ -3630,6 +3857,7 @@ async function init() {
     );
     centerModelAndShadow();
     if (window.__updateClipBounds) window.__updateClipBounds();
+    setCameraProjection('ortho');
     setCameraView('iso', true);
     populateSidePanel(rootRecs, currentMatMap);
     renderEstimatePanel(document.getElementById('panel-estimate'), sceneData, { showBanner });
@@ -3755,7 +3983,7 @@ async function init() {
     showBanner(
       clientShowroomCtrl && clientShowroomCtrl.isClientMode
         ? 'Нажмите «🎨 Цвета» чтобы примерить цвета корпуса и фасадов • Клик по дверце — открыть'
-        : 'Клик по детали — свойства и Присадка -R • ПКМ — быстрое меню',
+        : navigator.maxTouchPoints ? 'Два пальца — масштаб и сдвиг · куб — выбор вида' : 'Клик по детали — свойства и Присадка -R • ПКМ — быстрое меню',
       4200
     );
     loaderEl.classList.add('hidden');

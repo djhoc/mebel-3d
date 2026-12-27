@@ -1,3 +1,6 @@
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -1381,8 +1384,14 @@ function ensureStencilCapForPlane(key, index) {
   capMesh.renderOrder = baseOrder + 1; capMesh.visible = false; capMesh.frustumCulled = false;
   scene.add(capMesh);
 
-  const outlineMat = new THREE.LineBasicMaterial({ color: 0x111827, clippingPlanes: otherPlanes, depthTest: true });
-  const outlineMesh = new THREE.LineSegments(new THREE.BufferGeometry(), outlineMat);
+  // Depth bias is in screen space: the cap must not cover the seams.
+  const outlineMat = new LineMaterial({
+    color: 0x1b2028, linewidth: 1.65, toneMapped: false,
+    depthTest: true, depthWrite: false, polygonOffset: true,
+    polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+
+  });
+  const outlineMesh = new LineSegments2(new LineSegmentsGeometry(), outlineMat);
   outlineMesh.renderOrder = baseOrder + 2; outlineMesh.visible = false; outlineMesh.frustumCulled = false;
   scene.add(outlineMesh);
 
@@ -1405,8 +1414,9 @@ function isObjectVisibleWorld(obj) {
 }
 
 function updateSectionOutline(st) {
-  const plane = st.plane, n = plane.normal, eps = 1e-3, lift = 0.45;
+  const plane = st.plane, n = plane.normal, eps = 1e-3;
   const segCoords = [];
+  const intersected = new Set();
 
   for (const srcMesh of allMeshes) {
     if (!srcMesh.geometry || !isObjectVisibleWorld(srcMesh)) continue;
@@ -1432,6 +1442,7 @@ function updateSectionOutline(st) {
       if (d < minD) minD = d; if (d > maxD) maxD = d;
     }
     if (minD > eps || maxD < -eps) continue;
+    if (minD < -eps && maxD > eps) intersected.add(srcMesh);
 
     const pos = geo.attributes.position, idx = geo.index;
     const triCount = idx ? idx.count / 3 : pos.count / 3;
@@ -1446,30 +1457,38 @@ function updateSectionOutline(st) {
       if ((dA > eps && dB > eps && dC > eps) || (dA < -eps && dB < -eps && dC < -eps)) continue;
       if (Math.abs(dA) <= eps && Math.abs(dB) <= eps && Math.abs(dC) <= eps) continue;
 
+      // Visit each vertex once, including both ends of a coplanar edge.
       let hits = 0;
       const addEdge = (u, v, du, dv) => {
-        if ((du > eps && dv < -eps) || (du < -eps && dv > eps)) {
-          (hits === 0 ? _p1 : _p2).lerpVectors(u, v, du / (du - dv)); hits++;
-        } else if (Math.abs(du) <= eps && Math.abs(dv) > eps) {
-          (hits === 0 ? _p1 : _p2).copy(u); hits++;
-        }
+        if (hits === 2) return;
+        const p = hits === 0 ? _p1 : _p2;
+        if (Math.abs(du) <= eps) p.copy(u);
+        else if ((du > eps && dv < -eps) || (du < -eps && dv > eps))
+          p.lerpVectors(u,v,du/(du-dv));
+        else return;
+        hits++;
       };
-      addEdge(_vA, _vB, dA, dB);
-      if (hits < 2) addEdge(_vB, _vC, dB, dC);
-      if (hits < 2) addEdge(_vC, _vA, dC, dA);
-      if (hits === 2 && _p1.distanceToSquared(_p2) > 0.04) {
-        segCoords.push(
-          _p1.x + n.x * lift, _p1.y + n.y * lift, _p1.z + n.z * lift,
-          _p2.x + n.x * lift, _p2.y + n.y * lift, _p2.z + n.z * lift
-        );
+      addEdge(_vA,_vB,dA,dB);
+      addEdge(_vB,_vC,dB,dC);
+      addEdge(_vC,_vA,dC,dA);
+      if (hits === 2 && _p1.distanceToSquared(_p2) > eps*eps) {
+        plane.projectPoint(_p1,_p1);
+        plane.projectPoint(_p2,_p2);
+        segCoords.push(_p1.x,_p1.y,_p1.z,_p2.x,_p2.y,_p2.z);
       }
     }
   }
   st.outlineMesh.geometry.dispose();
-  const nextGeo = new THREE.BufferGeometry();
-  nextGeo.setAttribute('position', new THREE.Float32BufferAttribute(segCoords, 3));
+
+  // Keep the ruler on the mathematical plane. Nudge only the rendered
+  // segments inside the retained half-space for the GPU clipping test.
+  st.snapPoints = new THREE.Float32BufferAttribute(segCoords,3);
+  const nextGeo = new LineSegmentsGeometry();
+  if (segCoords.length) nextGeo.setPositions(segCoords);
+  st.outlineMesh.position.copy(n).multiplyScalar(0.004);
   st.outlineMesh.geometry = nextGeo;
   st.outlineMesh.visible = segCoords.length > 0;
+  return intersected;
 }
 
 function updateStencilCaps(activeMap) {
@@ -1487,12 +1506,20 @@ function updateStencilCaps(activeMap) {
     const st = ensureStencilCapForPlane(key, i);
     st.capMesh.visible = !isWireframe;
     st.plane.coplanarPoint(st.capMesh.position);
-    st.capMesh.position.addScaledVector(st.plane.normal, 0.08);
+    st.capMesh.position.addScaledVector(st.plane.normal, 0.012);
     st.capMesh.lookAt(st.capMesh.position.clone().sub(st.plane.normal));
+    const intersected = updateSectionOutline(st);
     for (const sm of st.stencilMeshes) {
-      sm.visible = !isWireframe && sm.userData.sourceMesh ? isObjectVisibleWorld(sm.userData.sourceMesh) : false;
+      const src = sm.userData.sourceMesh;
+      sm.visible = !isWireframe && intersected.has(src);
+      if (!sm.visible) continue;
+      if (src.matrixAutoUpdate) src.updateMatrix();
+      sm.matrixAutoUpdate = false;
+      sm.matrix.copy(src.matrix);
+      sm.matrixWorldNeedsUpdate = true;
+
     }
-    updateSectionOutline(st);
+
   }
 }
 
@@ -2007,7 +2034,7 @@ function updateCadDimLabels() {
       2*dist*Math.tan(camera.fov*Math.PI/360))/Math.max(1,renderer.domElement.clientHeight);
     h = THREE.MathUtils.clamp(h,18*mmPerPixel,26*mmPerPixel);
     for (const child of item.parentGroup.children) {
-      if (child.userData.tipLen) child.scale.setScalar(Math.min(1,10*mmPerPixel/child.userData.tipLen));
+      if (child.userData.tipLen) child.scale.setScalar(Math.min(child.userData.tipLen,12*mmPerPixel));
     }
     item.mesh.scale.set(h, h, 1);
 
@@ -2111,34 +2138,20 @@ function isPointClippedOut(pt) {
   return false;
 }
 
-function createThinArrowTip(tipPoint, dirOut, headLen, colorHex, renderOrder) {
-  // Тонкие открытые V-образные чертёжные стрелочки (в двух перпендикулярных плоскостях,
-  // чтобы с любого ракурса камеры выглядели острой галочкой как в БАЗИСе)
-  const u = dirOut.clone().normalize();
-  const ref = Math.abs(u.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-  const p1 = new THREE.Vector3().crossVectors(u, ref).normalize();
-  const p2 = new THREE.Vector3().crossVectors(u, p1).normalize();
-  const halfW = headLen * 0.24;
-  const base = tipPoint.clone().addScaledVector(u, -headLen);
-
-  const w1a = base.clone().addScaledVector(p1, halfW);
-  const w1b = base.clone().addScaledVector(p1, -halfW);
-  const w2a = base.clone().addScaledVector(p2, halfW);
-  const w2b = base.clone().addScaledVector(p2, -halfW);
-
-  const geo = new THREE.BufferGeometry().setFromPoints([
-    tipPoint, w1a, tipPoint, w1b,
-    tipPoint, w2a, tipPoint, w2b,
-  ]);
-  const lines = new THREE.LineSegments(
-    geo,
-    new THREE.LineBasicMaterial({ color: colorHex, depthTest: false })
-  );
-  geo.translate(-tipPoint.x,-tipPoint.y,-tipPoint.z);
-  lines.position.copy(tipPoint);
-  lines.userData.tipLen = headLen;
-  lines.renderOrder = renderOrder;
-  return lines;
+function createArrowTip(tipPoint, dirOut, headLen, renderOrder) {
+  // Cone apex stays at the exact measurement endpoint at any zoom.
+  const geo = new THREE.ConeGeometry(0.32, 1, 16);
+  geo.translate(0,-0.5,0);
+  const tip = new THREE.Mesh(geo,new THREE.MeshBasicMaterial({
+    color: 0xf12e35, toneMapped: false, depthTest: false, depthWrite: false,
+    side: THREE.DoubleSide
+  }));
+  tip.position.copy(tipPoint);
+  tip.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),dirOut);
+  tip.userData.tipLen = headLen;
+  tip.scale.setScalar(headLen);
+  tip.renderOrder = renderOrder;
+  return tip;
 }
 
 function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
@@ -2151,9 +2164,9 @@ function addDimensionLine(parentGroup, a, b, colorHex, renderOrderBase) {
   parentGroup.add(line);
   if (len > 1) {
     const dirAB = new THREE.Vector3().subVectors(b, a).normalize();
-    const headLen = Math.min(len * 0.28, Math.max(modelSize.length() * 0.011, 22));
-    parentGroup.add(createThinArrowTip(a, dirAB.clone().negate(), headLen, colorHex, renderOrderBase + 1));
-    parentGroup.add(createThinArrowTip(b, dirAB, headLen, colorHex, renderOrderBase + 1));
+    const headLen = len * 0.32;
+    parentGroup.add(createArrowTip(a, dirAB.clone().negate(), headLen, renderOrderBase + 1));
+    parentGroup.add(createArrowTip(b, dirAB, headLen, renderOrderBase + 1));
   }
   return len;
 }
@@ -2417,7 +2430,7 @@ function findMagneticSnap(clientX, clientY, touchAiming = false) {
   for (const key of clipKeys) {
     const st = stencilCapState[key];
     if (!st || !st.outlineMesh || !st.outlineMesh.visible) continue;
-    const pos = st.outlineMesh.geometry.attributes.position;
+    const pos = st.snapPoints;
     if (!pos) continue;
     for (let i = 0; i < pos.count; i += 2) {
       pA.fromBufferAttribute(pos, i); pB.fromBufferAttribute(pos, i + 1);
@@ -3885,3 +3898,4 @@ try {
 document.querySelector('[data-bg="'+initialBg+'"]')?.click();
 init();
 animate();
+

@@ -8,7 +8,7 @@
   <meta property="og:description" content="__OG_DESC__" />
   <meta property="og:image" content="__OG_IMAGE__" />
   <meta property="og:type" content="website" />
-  <link rel="stylesheet" href="/css/style.css?v=2026122718" />
+  <link rel="stylesheet" href="/css/style.css?v=2026122720" />
   <script type="importmap">
     {
       "imports": {
@@ -18,7 +18,7 @@
     }
   </script>
 </head>
-<body class="viewer-body" data-slug="__MODEL_SLUG__" data-mode="__VIEWER_MODE__" data-base="__BASE_PATH__">
+<body class="viewer-body dark-theme" data-slug="__MODEL_SLUG__" data-mode="__VIEWER_MODE__" data-base="__BASE_PATH__">
   <div id="loader" class="loader-overlay">
     <div class="spinner"></div>
     <div id="loader-text" style="font-weight:600;color:#374151">Загрузка 3D-модели…</div>
@@ -270,14 +270,15 @@
   <!-- Поповер «Фон» (4 быстрых цвета) -->
   <section id="bg-popover" class="dock-popover compact hidden">
     <div class="pop-title">
-      <span>Цвет фона</span>
+      <span>Фон модели</span>
       <button id="btn-bg-close" class="panel-close" type="button" title="Закрыть">×</button>
     </div>
     <div class="bg-swatches">
+      <button class="bg-dot active" data-bg="grid" title="Графит с сеткой" aria-label="Графит с сеткой"></button>
       <button class="bg-dot" data-bg="white" title="Белый" style="background:#f8fafc"></button>
-      <button class="bg-dot active" data-bg="gray" title="Серый" style="background:#e3e7ee"></button>
+      <button class="bg-dot" data-bg="gray" title="Серый" style="background:#e3e7ee"></button>
       <button class="bg-dot" data-bg="blue" title="Голубой" style="background:#d9e8f7"></button>
-      <button class="bg-dot" data-bg="dark" title="Чёрный (тёмная тема)" style="background:#181c24"></button>
+      <button class="bg-dot" data-bg="dark" title="Графит без сетки" style="background:#181c24"></button>
     </div>
   </section>
 
@@ -481,6 +482,6 @@
 
   </nav>
 
-  <script type="module" src="/js/viewer.js?v=2026122718"></script>
+  <script type="module" src="/js/viewer.js?v=2026122720"></script>
 </body>
 </html>

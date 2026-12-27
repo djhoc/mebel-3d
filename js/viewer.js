@@ -50,17 +50,16 @@ const BG_PRESETS = {
   white: { color: new THREE.Color('#f8fafc'), dark: false },
   gray: { color: new THREE.Color('#e3e7ee'), dark: false },
   blue: { color: new THREE.Color('#d9e8f7'), dark: false },
+  grid: { color: new THREE.Color('#161d23'), dark: true },
   dark: { color: new THREE.Color('#181c24'), dark: true },
 };
-scene.background = BG_PRESETS.gray.color;
+scene.background = BG_PRESETS.grid.color;
 
-// Тёмный фон с деликатным повторяющимся логотипом-водяным знаком
-let darkWmImg = null;
+// Graphite studio background
 let darkBgCanvas = null;
 let darkBgTexture = null;
 
 function rebuildDarkBgTexture() {
-  if (!darkWmImg || !darkWmImg.complete || !darkWmImg.naturalWidth) return null;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(320, Math.round(window.innerWidth * dpr));
   const h = Math.max(320, Math.round(window.innerHeight * dpr));
@@ -71,35 +70,10 @@ function rebuildDarkBgTexture() {
 
   // Глубокий графитовый фон с мягкой виньеткой
   const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, w * 0.08, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
-  grad.addColorStop(0, '#1d222c');
-  grad.addColorStop(1, '#14171f');
+  grad.addColorStop(0, '#2b373f');
+  grad.addColorStop(1, '#10151b');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
-
-  // Шахматная сетка из логотипов под лёгким углом (деликатно, не бросается в глаза)
-  const logoW = 148 * dpr;
-  const logoH = logoW * (darkWmImg.naturalHeight / darkWmImg.naturalWidth);
-  const stepX = 235 * dpr;
-  const stepY = 165 * dpr;
-  const angle = (-15 * Math.PI) / 180;
-
-  ctx.save();
-  ctx.globalAlpha = 0.068;
-  const cols = Math.ceil(w / stepX) + 3;
-  const rows = Math.ceil(h / stepY) + 3;
-  for (let row = -1; row < rows; row++) {
-    const xShift = (row & 1) ? stepX * 0.5 : 0;
-    for (let col = -1; col < cols; col++) {
-      const cx = col * stepX + xShift;
-      const cy = row * stepY;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
-      ctx.drawImage(darkWmImg, -logoW * 0.5, -logoH * 0.5, logoW, logoH);
-      ctx.restore();
-    }
-  }
-  ctx.restore();
 
   if (!darkBgTexture) {
     darkBgTexture = new THREE.CanvasTexture(darkBgCanvas);
@@ -110,18 +84,37 @@ function rebuildDarkBgTexture() {
   return darkBgTexture;
 }
 
-{
-  const wmImg = new Image();
-  wmImg.crossOrigin = 'anonymous';
-  wmImg.onload = () => {
-    darkWmImg = wmImg;
-    if (isDark) {
-      const tex = rebuildDarkBgTexture();
-      if (tex) scene.background = tex;
+// A floor in world coordinates, independent of furniture and raycasting.
+const floorGrid = new THREE.Mesh(new THREE.PlaneGeometry(1,1), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, toneMapped: false,
+  uniforms: { radius: {value: 5000} },
+  vertexShader: `
+    varying vec2 floorXZ;
+    void main(){
+      vec4 world = modelMatrix * vec4(position,1.);
+      floorXZ = world.xz;
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: `
+    varying vec2 floorXZ;
+    uniform float radius;
+    float lines(vec2 p) {
+      vec2 grad = max(fwidth(p),vec2(.00001));
+      vec2 dist = abs(fract(p-.5)-.5)/grad;
+      vec2 ink = (1.-smoothstep(vec2(.05),vec2(.95),dist))*(1.-smoothstep(vec2(.10),vec2(.32),grad));
+      return max(ink.x,ink.y);
     }
-  };
-  wmImg.src = viewerMode === 'static' ? `${basePath}img/dark-watermark.png` : '/img/dark-watermark.png';
-}
+    void main(){
+      float fade=1.-smoothstep(.15,1.,length(floorXZ)/radius);
+      float ink=.095*lines(floorXZ/100.)+.16*lines(floorXZ/500.);
+      gl_FragColor=vec4(.55,.74,.78,ink*fade);
+    }`
+}));
+floorGrid.rotation.x = -Math.PI/2;
+floorGrid.position.y = -1;
+floorGrid.renderOrder = -10;
+floorGrid.visible = false;
+scene.add(floorGrid);
 
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -1193,7 +1186,7 @@ function initViewCube() {
     const c = document.createElement('canvas');
     c.width = 256; c.height = 256;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = highlight ? (dark ? '#2563eb' : '#3b82f6') : (dark ? '#262c38' : '#f8fafc');
+    ctx.fillStyle = highlight ? (dark ? '#177b75' : '#3b82f6') : (dark ? '#28373f' : '#f8fafc');
     ctx.fillRect(0, 0, 256, 256);
     ctx.strokeStyle = highlight ? '#ffffff' : (dark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.22)');
     ctx.lineWidth = 10;
@@ -3507,6 +3500,8 @@ document.querySelectorAll('[data-bg]').forEach((dot) => {
     document.querySelectorAll('[data-bg]').forEach((d) => d.classList.remove('active'));
     dot.classList.add('active');
     isDark = preset.dark;
+    floorGrid.visible = dot.dataset.bg === 'grid';
+    try { localStorage.setItem('kuz.viewer.background',dot.dataset.bg); } catch {}
     if (isDark) {
       const tex = rebuildDarkBgTexture();
       scene.background = tex || preset.color;
@@ -3721,6 +3716,9 @@ async function init() {
       sceneData.furnHoles || {}
     );
     centerModelAndShadow();
+    const radius = Math.max(2000,modelSize.length()*1.7);
+    floorGrid.scale.setScalar(radius*2);
+    floorGrid.material.uniforms.radius.value = radius;
     if (window.__updateClipBounds) window.__updateClipBounds();
     setCameraProjection('ortho');
     setCameraView('iso', true);
@@ -3879,5 +3877,11 @@ function animate() {
   }
 }
 
+let initialBg = 'grid';
+try {
+  const saved = localStorage.getItem('kuz.viewer.background');
+  if (Object.hasOwn(BG_PRESETS,saved)) initialBg = saved;
+} catch {}
+document.querySelector('[data-bg="'+initialBg+'"]')?.click();
 init();
 animate();
